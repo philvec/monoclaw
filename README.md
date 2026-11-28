@@ -47,7 +47,7 @@ Optionally with images — the model is multimodal. `images` may be omitted enti
 {"text": "co to jest?", "images": [{"mime": "image/jpeg", "data": "<base64>", "name": "photo.jpg"}]}
 ```
 
-`"interrupt": true` on a message cancels the channel's running turn (and any queued behind it) first — e.g. a voice front end passing on the user's correction; the cancelled request stays in history marked as unanswered.
+`"interrupt": true` on a message, or the word `STOP` (in capitals) in its text, cancels the channel's running turn (and any queued behind it) first — e.g. a voice front end passing on the user's correction; the cancelled request stays in history marked as unanswered.
 
 **Outbound message** (monoclaw → bridge) — a reply arrives as one or more `chunk` frames (streamed token-by-token during auto-delivery, or a single chunk for fan-out) terminated by an `end` frame. A single turn may produce multiple such messages (e.g. mid-turn narration before a tool call, then a final answer):
 ```json

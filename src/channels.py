@@ -1,6 +1,7 @@
 import asyncio
 import http
 import json
+import re
 import time
 from collections.abc import Callable, Coroutine
 
@@ -12,6 +13,7 @@ from pydantic import BaseModel, ValidationError
 from config import CRON_CHANNEL, WS_HOST, WS_MAX_FRAME_BYTES, WS_PORT, logger
 
 HANDSHAKE_OPTIONS = {"classifier": True, "quick_session": False}  # the defaults (see the protocol below)
+_STOP_WORD = re.compile(r"\bSTOP\b")  # in a message's text: same as "interrupt": true
 
 
 class InboundImage(BaseModel):
@@ -43,7 +45,7 @@ class WebSocketChannelManager:
       - Client sends messages: {"text": "..."} with optional
         "images": [{"mime": "image/jpeg", "data": "<base64>", "name": "photo.jpg"}]
         (an entry may also be an MP4 video: "mime": "video/mp4") and "interrupt": true (cancel the
-        channel's running and queued turns first)
+        channel's running and queued turns first; so does the word STOP, in capitals, in "text")
       - Server sends replies as two frames: {"chunk": "..."} then {"end": true}; a message can get
         several replies (progress lines end with {"end": true, "interim": true}, then the answer), and
         {"done": true} follows the last one. Each step's tool calls follow its progress line, if any, as
@@ -197,7 +199,7 @@ class WebSocketChannelManager:
                 # never log msg.images — base64 payloads would flood the log
                 img_note = f" +{len(msg.images)} image(s)" if msg.images else ""
                 logger.info(f"📨 message from {name!r}: {text[:60]!r}{img_note}")
-                if data.get("interrupt") is True:
+                if data.get("interrupt") is True or _STOP_WORD.search(msg.text):
                     self._cancel(name, "interrupted by a newer message")
                 tasks = self._tasks.setdefault(name, set())
                 tasks.add(task := asyncio.create_task(self._dispatch(msg)))
