@@ -478,7 +478,10 @@ class AgentLoop:
 
     def channel_connected(self, channel: str, options: dict[str, bool]) -> None:
         """A quick session starts as a fresh conversation. Every connect warms the LLM cache for the
-        channel's next turn, fire and forget."""
+        channel's next turn, fire and forget — except a probe's: with one LLM slot, a warm evicts the
+        real conversation's cache."""
+        if options["probe"]:
+            return
         if options["quick_session"]:
             self._quick.add(channel)
             self._histories[channel] = []

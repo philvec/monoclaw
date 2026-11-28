@@ -35,7 +35,7 @@ A bridge connects to monoclaw via WebSocket on port `8765`.
 {"name": "signal"}
 ```
 
-Two optional flags (shown with their defaults): `"classifier": true` — `false` sends every message straight to the agent, without the fast classifier (e.g. a voice front end that already answers the simple things itself); `"quick_session": false` — `true` makes the connection a fresh conversation: no history loaded or saved, no memory extraction per turn, and one extraction over the whole session once the connection closes (a turn still running then is cancelled; the session is then archived and dropped). Every connect warms the LLM cache for the channel's next turn.
+Optional flags (shown with their defaults): `"classifier": true` — `false` sends every message straight to the agent, without the fast classifier (e.g. a voice front end that already answers the simple things itself); `"quick_session": false` — `true` makes the connection a fresh conversation: no history loaded or saved, no memory extraction per turn, and one extraction over the whole session once the connection closes (a turn still running then is cancelled; the session is then archived and dropped); `"probe": false` — `true` is a liveness check (e.g. a watchdog): no cache warm and messages refused, so it never reaches the LLM. Every other connect warms the LLM cache for the channel's next turn.
 
 **Inbound message** (bridge → monoclaw):
 ```json

@@ -12,7 +12,7 @@ from pydantic import BaseModel, ValidationError
 
 from config import CRON_CHANNEL, WS_HOST, WS_MAX_FRAME_BYTES, WS_PORT, logger
 
-HANDSHAKE_OPTIONS = {"classifier": True, "quick_session": False}  # the defaults (see the protocol below)
+HANDSHAKE_OPTIONS = {"classifier": True, "quick_session": False, "probe": False}  # the defaults (see the protocol below)
 _STOP_WORD = re.compile(r"\bSTOP\b")  # in a message's text: same as "interrupt": true
 
 
@@ -39,9 +39,11 @@ class WebSocketChannelManager:
 
     Protocol:
       - Client connects and sends a handshake with its name: {"name": "signal/bob"}, optionally with
-        "classifier": false (no fast classifier: every message goes to the agent; default true) and
+        "classifier": false (no fast classifier: every message goes to the agent; default true),
         "quick_session": true (a fresh conversation: no history loaded or saved, memory extracted once
-        when the connection closes, and a turn still running then is cancelled; default false)
+        when the connection closes, and a turn still running then is cancelled; default false) and
+        "probe": true (a liveness check: no cache warm, messages refused, so it never reaches the
+        LLM; default false)
       - Client sends messages: {"text": "..."} with optional
         "images": [{"mime": "image/jpeg", "data": "<base64>", "name": "photo.jpg"}]
         (an entry may also be an MP4 video: "mime": "video/mp4") and "interrupt": true (cancel the
@@ -178,6 +180,9 @@ class WebSocketChannelManager:
 
         try:
             async for raw in ws:
+                if options["probe"]:
+                    await ws.send(json.dumps({"error": "a probe connection takes no messages"}))
+                    continue
                 try:
                     data = json.loads(raw)
                 except Exception as exc:
@@ -204,6 +209,8 @@ class WebSocketChannelManager:
                 tasks = self._tasks.setdefault(name, set())
                 tasks.add(task := asyncio.create_task(self._dispatch(msg)))
                 task.add_done_callback(tasks.discard)
+        except websockets.ConnectionClosedError as exc:
+            logger.info(f"🔌 {name!r} dropped without a close frame: {exc}")  # a client that died, not our fault
         finally:
             self._connections.pop(name, None)
             logger.info(f"🔌 channel disconnected: {name!r}")
