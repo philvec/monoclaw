@@ -44,7 +44,7 @@ from openai.types.chat import (
 from openai.types.chat.chat_completion_message_tool_call_param import ChatCompletionMessageToolCallParam
 from tools import EDIT_IMAGE_TOOL, ToolRegistry
 
-_MAX_TOOL_ITERATIONS = 20
+_MAX_TOOL_ITERATIONS = 40
 _REPEATED_CALL_LIMIT = 1  # identical (name, args) executions per turn before the call is refused
 _TOOL_CALLS_PER_TURN_LIMIT = 6  # per tool NAME — catches loops that vary one argument to evade the above
 _MAX_EXTRACT_CANCELS = 8  # force extraction after this many consecutive deferrals
