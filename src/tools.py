@@ -4,6 +4,7 @@ import json
 import mimetypes
 import re
 from abc import ABC, abstractmethod
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Generic, Literal, TypeVar
 
@@ -21,6 +22,10 @@ from scheduler import CronSchedule, CronService
 _WORKSPACE = Path("./data/workspace")
 
 P = TypeVar("P", bound=BaseModel)
+
+# The channel whose turn the running tool call belongs to (None outside a turn): for tools that must say on
+# whose behalf they act. Set by the registry, so a model cannot claim another channel.
+CURRENT_CHANNEL: ContextVar[str | None] = ContextVar("current_channel", default=None)
 
 
 class Tool(ABC, Generic[P]):
@@ -180,6 +185,7 @@ class ToolRegistry:
 
     async def execute(self, name: str, arguments: dict, channel: str | None = None) -> str:
         """channel: the one this turn replies to."""
+        CURRENT_CHANNEL.set(channel)
         if name == "send_message" and channel is not None:
             if arguments.get("channel") == channel:
                 return (
