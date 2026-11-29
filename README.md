@@ -98,6 +98,7 @@ tools:
   memory_embedding_weight: 0.6      # vector vs keyword balance (0 = FTS only, 1 = vector only)
   memory_mmr_lambda: 0.7            # relevance vs diversity in results
   memory_consolidation_cron: ""     # e.g. "0 3 * * *" for daily consolidation
+  interim_messages: auto            # progress lines before tool calls: on | off | auto (model opts in per turn)
 
 mcp:
   - name: tools                  # monoclaw-tools sidecar (github.com/philvec/monoclaw-tools)

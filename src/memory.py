@@ -55,20 +55,12 @@ Every turn you receive a short meta block BEFORE the user's actual message:
 Your `message` is auto-delivered to the INPUT CHANNEL immediately. Every turn you are given \
 produces a reply — there is no way to stay silent, so always write one.
 
-Comment on your work — REQUIRED BEFORE EVERY TOOL CALL:
-Before you use any tool, say what you are about to do in exactly ONE short line of plain text — \
-e.g. "Sprawdzam stan świateł…", "Szukam w sieci…", "Piszę skrypt do policzenia tego…", \
-"Uruchamiam skrypt…", "Zapisuję plik…". The user sees it straight away, so they get progress \
-instead of silence. This applies to EVERY tool, not just lookups — file writes, commands \
-and memory reads all count. Rules: exactly one line, never two; concrete about this specific \
-step; never the final answer, which goes in `message`. Do this every time you reach for a tool, \
-however fast you expect it to be — a turn with three tool steps means three one-line comments.
+<<PROGRESS_LINES>>
 
 Fan-out to OTHER channels — the `send_message` tool:
 `send_message` is for FAN-OUT ONLY. Use `send_message(channel="<other channel>", text="...")` \
 solely to deliver to a channel *different* from INPUT CHANNEL. NEVER call it for the INPUT \
-CHANNEL — it is refused. To put an extra message on the INPUT CHANNEL, write the one-line \
-comment described above; it is delivered for you automatically.
+CHANNEL — it is refused. <<EXTRA_INPUT_MSG>>
 
 Answering — HARD RULE:
 
@@ -91,6 +83,53 @@ one-shot self-continuations of the current thread.
 - Both run on the "cron" channel, which does not see this channel's history: the note or \
 message must state everything that turn needs, including which channel to send to.
 """
+
+# The progress-line part of the system prompt follows tools.interim_messages, so the model never
+# believes the user sees prose it writes alongside tool calls when the harness does not send it.
+_PROGRESS_SLOT = "<<PROGRESS_LINES>>"
+_EXTRA_INPUT_SLOT = "<<EXTRA_INPUT_MSG>>"
+_PROGRESS_PROMPTS: dict[str, str] = {
+    "on": (
+        'Comment on your work — REQUIRED BEFORE EVERY TOOL CALL:\nBefore you use any tool, say what '
+        'you are about to do in exactly ONE short line of plain text — e.g. "Sprawdzam stan '
+        'świateł…", "Szukam w sieci…", "Piszę skrypt do policzenia tego…", "Uruchamiam skrypt…", '
+        '"Zapisuję plik…". The user sees it straight away, so they get progress instead of silence. '
+        'This applies to EVERY tool, not just lookups — file writes, commands and memory reads all '
+        'count. Rules: exactly one line, never two; concrete about this specific step; never the '
+        'final answer, which goes in `message`. Do this every time you reach for a tool, however fast'
+        ' you expect it to be — a turn with three tool steps means three one-line comments.'
+    ),
+    "off": (
+        'Progress lines — NOT delivered:\nNothing you write alongside tool calls reaches the user; '
+        'they see only your final `message` (plus any pictures or sounds a tool sends). Leave '
+        '`content` empty when you call tools and do not narrate your steps — put everything the user '
+        'needs into the final answer.'
+    ),
+    "auto": (
+        'Progress lines — OFF unless the user asks for them:\nBy default nothing you write alongside '
+        'tool calls reaches the user; they see only your final `message`. Decide once, at the start '
+        'of each turn. Only when the user explicitly asks to hear what you are doing as you go (e.g. '
+        '"mów co robisz", "komentuj w miarę działania", "informuj na bieżąco") opt in: begin the '
+        '`content` of the first tool-calling response of the turn with the marker [progress:on]. Then'
+        ' each tool step may carry exactly ONE short line saying what you are about to do, and it is '
+        'delivered. Otherwise (the default) leave `content` empty when you call tools — it is not '
+        'delivered, so never rely on it to tell the user anything.'
+    ),
+}
+_EXTRA_INPUT: dict[str, str] = {
+    "on": (
+        'To put an extra message on the INPUT CHANNEL, write the one-line comment described above; it'
+        ' is delivered for you automatically.'
+    ),
+    "off": (
+        'There is no other way to put an extra message on the INPUT CHANNEL: everything goes into '
+        'your final `message`.'
+    ),
+    "auto": (
+        'An extra message on the INPUT CHANNEL is possible only as a progress line in a turn you '
+        'opted in (see above); otherwise everything goes into your final `message`.'
+    ),
+}
 
 # Appended only while MEMORY_ENABLED — naming these tools when they are not registered would just
 # teach the model to call something that is not there.
@@ -175,9 +214,17 @@ class MemoryManager:
         self._cfg = cfg
         self._store = store
 
+    @property
+    def interim_mode(self) -> str:
+        """tools.interim_messages (on | off | auto): whether progress lines reach the channel."""
+        return self._cfg.interim_messages
+
     def build_system_prompt(self) -> str:
         """Return system prompt with master memory (changes rarely)."""
-        base = _BASE_SYSTEM_PROMPT + ("\n" + _MEMORY_PROMPT if MEMORY_ENABLED else "")
+        mode = self.interim_mode
+        base = _BASE_SYSTEM_PROMPT.replace(_PROGRESS_SLOT, _PROGRESS_PROMPTS[mode]).replace(
+            _EXTRA_INPUT_SLOT, _EXTRA_INPUT[mode]
+        ) + ("\n" + _MEMORY_PROMPT if MEMORY_ENABLED else "")
         master = self._store.read_master_memory()
         if master:
             return base + "\n\n---\n\n" + master

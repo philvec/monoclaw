@@ -168,6 +168,9 @@ class ToolsConfig(BaseModel):
     memory_embedding_weight: float = 1.0
     memory_mmr_lambda: float = 0.7
     memory_consolidation_cron: str = ""
+    # progress lines (prose the model writes alongside tool calls): "on" = delivered to the channel,
+    # "off" = never, "auto" = the model opts in per turn, only when the user asked for running commentary
+    interim_messages: Literal["on", "off", "auto"] = "auto"
 
 
 class ClassifierConfig(BaseModel):

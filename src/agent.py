@@ -165,6 +165,9 @@ def _newest_image(reel: list[str], messages: list[ChatCompletionMessageParam]) -
     return fname if (IMAGES_DIR / fname).is_file() else ""
 
 
+PROGRESS_MARKER = "[progress:on]"  # auto mode: the model opts in to progress lines (memory.py)
+
+
 def _is_narration(text: str) -> bool:
     """Whether phase-1 prose is a narration line rather than a leaked Answer.
 
@@ -623,6 +626,7 @@ class AgentLoop:
         call_counts: dict[str, int] = {}  # identical tool calls this turn — see _REPEATED_CALL_LIMIT
         tool_counts: dict[str, int] = {}  # calls per tool NAME this turn (reporting only)
         seen_interims: set[str] = set()  # interim lines already delivered this turn (dedup)
+        interim_on: bool | None = None  # progress lines this turn, decided at its first tool step
         reel: list[str] = []  # markers for pictures made this turn; edit_image replaces its source
 
         while iterations < _MAX_TOOL_ITERATIONS:
@@ -646,7 +650,16 @@ class AgentLoop:
 
             if response.tool_calls:
                 # Build assistant message with tool_calls and append to history
-                tool_content = response.content or ""
+                # Progress lines (tools.interim_messages): "on" delivers them, "off" never does, "auto"
+                # (default) only when the model opts in with PROGRESS_MARKER at the start of the first
+                # tool step of the turn; the prompt allows that only when the user asked for commentary.
+                content = response.content or ""
+                if interim_on is None:
+                    mode = self._memory.interim_mode
+                    interim_on = content.lstrip().startswith(PROGRESS_MARKER) if mode == "auto" else mode == "on"
+                    logger.info(f"progress lines this turn: {interim_on} (mode {mode})")
+                content = content.replace(PROGRESS_MARKER, "").strip()
+                tool_content = content
                 if len(tool_content) > MAX_STORED_MSG_CHARS:
                     tool_content = tool_content[:MAX_STORED_MSG_CHARS] + "… [truncated]"
                 assistant_msg = ChatCompletionAssistantMessageParam(role="assistant", content=tool_content)
@@ -682,10 +695,10 @@ class AgentLoop:
                 # which lights are on…"), so deliver it now — before the tools run, which is the
                 # only moment it is still useful. Deliberately NOT setting turn_delivered: the
                 # answer is still outstanding, so the safety net below must stay armed.
-                interim = (response.content or "").strip()
+                interim = content
                 if interim and not _is_narration(interim):
                     logger.warning(f"🚫 interim looks like a leaked Answer, not sent: {interim[:120]!r}")
-                elif interim and msg.channel != CRON_CHANNEL:
+                elif interim and interim_on and msg.channel != CRON_CHANNEL:
                     preview = interim[:120] + ("…" if len(interim) > 120 else "")
                     # Every interim is a real Signal message. A flailing turn repeats the same line
                     # on each tool call, which spammed a group with four identical messages — send
@@ -701,6 +714,8 @@ class AgentLoop:
                             msg.replies.append(interim)
                         except Exception as exc:
                             logger.warning(f"interim delivery to {msg.channel!r} skipped: {exc}")
+                elif interim and msg.channel != CRON_CHANNEL:
+                    logger.info(f"interim not delivered, progress lines off this turn: {interim[:120]!r}")
 
                 if msg.channel != CRON_CHANNEL:
                     try:
