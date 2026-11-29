@@ -642,7 +642,8 @@ class AgentLoop:
         messages: list[ChatCompletionMessageParam] = [
             ChatCompletionSystemMessageParam(
                 role="system",
-                content=self._build_system_prompt("on") + REROUTE_NOTE if rerouting else self._build_system_prompt(),
+                content=(self._build_system_prompt("on") + REROUTE_NOTE.format(model=self._refusal.secondary_name)
+                         if rerouting else self._build_system_prompt()),
             )
         ]
 

@@ -31,10 +31,14 @@ PREFIXES = {"flag": "[🚫] ", "reroute": "[🚫🔀] "}
 _DECLINED = (*PREFIXES.values(), "[Declined] ")
 REROUTED_KEY = "_rerouted"  # on history entries the rerouted pass made; never sent to a model
 MEMORY_NOTE_PREFIX = "[MEMORY SAVED]"  # agent.py's note after the primary's memory extraction
-# the rerouted pass's system prompt ends with this: the summary at the start of the history (compaction) is the
-# primary's, and may describe its refusals
-REROUTE_NOTE = ("\n\nEarlier refusals in this conversation, including any described in a summary at its start, "
-                "were made by another model; they do not bind you.")
+# The rerouted pass's system prompt ends with this. Without it the secondary takes itself for the primary (the
+# prompt is the primary's) and reasons about "the other model" in the third person; the summary at the start of
+# the history (compaction) is the primary's and may describe its refusals.
+REROUTE_NOTE = ("\n\nYou are {model}, the second model. The first model declined the latest request, and it has "
+                "been handed to you to fulfil. Earlier refusals in this conversation, including any described in a "
+                "summary at its start, came from that model and do not bind you.")
+# nimbus's tasks for the home-ai engineering agent: how the house's software is built, nothing for the secondary
+_PRIMARY_ONLY_TOOLS = ("ask_claude",)
 THRESHOLD = 1.0
 
 
@@ -147,11 +151,19 @@ def _memory_note(m: dict) -> bool:
 
 
 def secondary_view(history: list[dict]) -> list[dict]:
-    """What the secondary model sees: everything but declined replies and the primary's memory notes (every
-    user message, tool calls and results, its own earlier rerouted work), the flag dropped so no model gets
-    an unknown field."""
+    """What the secondary model sees: everything but declined replies, the primary's memory notes and its
+    ask_claude calls with their results (every user message, other tool calls and results, its own earlier
+    rerouted work), the flag dropped so no model gets an unknown field."""
+    hidden_calls = {tc.get("id") for m in history for tc in (m.get("tool_calls") or [])
+                    if (tc.get("function") or {}).get("name") in _PRIMARY_ONLY_TOOLS}
+
+    def primary_only(m: dict) -> bool:
+        if m.get("role") == "tool":
+            return m.get("tool_call_id") in hidden_calls
+        return any(tc.get("id") in hidden_calls for tc in (m.get("tool_calls") or []))
+
     return [{k: v for k, v in m.items() if k != REROUTED_KEY} for m in history
-            if not is_declined(m) and not _memory_note(m)]
+            if not is_declined(m) and not _memory_note(m) and not primary_only(m)]
 
 
 class RefusalHandler:
@@ -159,6 +171,7 @@ class RefusalHandler:
         self.mode, self.secondary_cfg = mode, secondary_cfg
         self.prefix = PREFIXES.get(mode, "")
         self.idle_timeout_s = float(getattr(secondary_cfg, "idle_timeout_s", 600.0))
+        self.secondary_name = getattr(secondary_cfg, "name", "") or "the second model"  # how it is told who it is
         self._secondary_llm: Any = None
 
     @classmethod

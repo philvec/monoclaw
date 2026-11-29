@@ -192,5 +192,6 @@ def test_only_the_secondary_is_told_earlier_refusals_do_not_bind_it(tmp_path, mo
     primary, secondary = FakeLLM([say(NO)]), FakeLLM([say("Narysowane.")])
     agent, _, _ = agent_with(tmp_path, monkeypatch, primary, secondary)
     turn(agent)
-    assert secondary.seen[0][0]["content"].endswith(REROUTE_NOTE)
-    assert REROUTE_NOTE not in primary.seen[0][0]["content"]
+    note = REROUTE_NOTE.format(model="the second model")
+    assert secondary.seen[0][0]["content"].endswith(note) and "You are the second model" in note
+    assert "second model" not in primary.seen[0][0]["content"]

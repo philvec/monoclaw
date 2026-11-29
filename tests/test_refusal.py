@@ -135,12 +135,15 @@ HISTORY = [
     {"role": "assistant", "content": "[🚫] Nie.", },                               # 8: flag-mode refusal
     {"role": "assistant", "content": "[Declined] Tego nie wrzucę."},                # 9: the old prefix
     {"role": "user", "content": "[MEMORY SAVED]\n- filip-no-adult-content-request (feedback)"},  # 10: primary's
+    {"role": "assistant", "content": "Zlecam Claude'owi.", "tool_calls": [                         # 11-12: primary's
+        {"id": "9", "type": "function", "function": {"name": "ask_claude", "arguments": "{}"}}]},
+    {"role": "tool", "tool_call_id": "9", "content": "refusal tagging shipped: [Declined] ..."},
 ]
 
 
 def test_primary_never_sees_the_secondarys_work():
     out = primary_view(HISTORY)
-    assert out == [m for i, m in enumerate(HISTORY) if i not in (4, 5, 6)]          # its refusals and notes stay
+    assert out == [m for i, m in enumerate(HISTORY) if i not in (4, 5, 6)]  # its refusals, notes, ask_claude stay
 
 
 def test_secondary_sees_all_but_declined_replies():
