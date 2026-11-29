@@ -411,6 +411,7 @@ class AgentLoop:
         self._connect_warm: asyncio.Task | None = None
         self._histories: dict[str, list[ChatCompletionMessageParam]] = {}
         self._latest: dict[str, InboundMessage] = {}  # per channel — see previous_replies()
+        self._running: dict[str, tuple[list[ChatCompletionMessageParam], int]] = {}  # see _keep_interrupted
         self._foreground_count = 0
         self._foreground_idle = asyncio.Event()
         self._foreground_idle.set()
@@ -526,16 +527,13 @@ class AgentLoop:
                 started = True
                 await self._process(msg, preamble)
         except asyncio.CancelledError:
-            # channels.py cancels a turn on a newer message with "interrupt" or when a quick session
-            # closes. Its request is already in history; say it got no answer, so the next turn does
-            # not answer it now as well.
-            if started:
-                note = ChatCompletionUserMessageParam(
-                    role="user", content="[this request was interrupted before its answer and is dropped]")
-                self._history(msg.channel).append(note)
-                self._append_to_checkpoint(msg.channel, note)
+            # channels.py cancels a turn on a newer message with "interrupt" (or STOP) or when a quick
+            # session closes. The next turn continues from where this one landed, with no note about it.
+            if started and msg.channel in self._running:
+                self._keep_interrupted(msg.channel, *self._running[msg.channel])
             raise
         finally:
+            self._running.pop(msg.channel, None)
             msg.answered = True
             self._foreground_count -= 1
             if self._foreground_count == 0:
@@ -613,6 +611,7 @@ class AgentLoop:
         # Archive inbound message immediately so it survives any mid-turn failure
         history.append(user_msg)
         self._append_to_checkpoint(msg.channel, user_msg)
+        self._running[msg.channel] = (messages, len(messages))
 
         # Tool execution loop
         iterations = 0
@@ -1005,6 +1004,7 @@ class AgentLoop:
         else:
             self._histories[ch] = messages[1:]
         self._save_checkpoint(ch)
+        self._running.pop(ch, None)  # committed: a cancel from here on must not trim it
 
         # Fire-and-forget: compact history and extract memories (skip if LLM was down this turn)
         if llm_ok:
@@ -1067,6 +1067,21 @@ class AgentLoop:
         self._append_to_checkpoint(channel, sent)
 
     # Checkpoint
+
+    def _keep_interrupted(self, channel: str, messages: list[ChatCompletionMessageParam], start: int) -> None:
+        """An interrupted turn becomes history as far as it got: its request and the tool calls that
+        returned. Drafts and the turn's own notes (parse retries, reviewer feedback) were never seen by
+        the user and are dropped; so are tool calls cut off before their result."""
+        done = {m["tool_call_id"] for m in messages[start:] if m.get("role") == "tool"}
+        kept: list[ChatCompletionMessageParam] = []
+        for m in messages[start:]:
+            if m.get("role") == "tool":
+                kept.append(m)
+            elif m.get("role") == "assistant" and m.get("tool_calls"):
+                if calls := [tc for tc in m["tool_calls"] if tc["id"] in done]:
+                    kept.append({**m, "tool_calls": calls})
+        self._histories[channel] = messages[1:start] + kept
+        self._save_checkpoint(channel)
 
     def _save_checkpoint(self, channel: str) -> None:
         if channel in self._quick:

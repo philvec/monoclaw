@@ -13,7 +13,7 @@ from pydantic import BaseModel, ValidationError
 from config import CRON_CHANNEL, WS_HOST, WS_MAX_FRAME_BYTES, WS_PORT, logger
 
 HANDSHAKE_OPTIONS = {"classifier": True, "quick_session": False, "probe": False}  # the defaults (see the protocol below)
-_STOP_WORD = re.compile(r"\bSTOP\b")  # in a message's text: same as "interrupt": true
+_STOP_WORD = re.compile(r"^\s*STOP(?:\s+|$)")  # a message's first word: "interrupt": true, then stripped
 
 
 class InboundImage(BaseModel):
@@ -47,7 +47,8 @@ class WebSocketChannelManager:
       - Client sends messages: {"text": "..."} with optional
         "images": [{"mime": "image/jpeg", "data": "<base64>", "name": "photo.jpg"}]
         (an entry may also be an MP4 video: "mime": "video/mp4") and "interrupt": true (cancel the
-        channel's running and queued turns first; so does the word STOP, in capitals, in "text")
+        channel's running and queued turns first; so does STOP, in capitals, as the first word of
+        "text", which is stripped; an interrupt with nothing left to say starts no turn)
       - Server sends replies as two frames: {"chunk": "..."} then {"end": true}; a message can get
         several replies (progress lines end with {"end": true, "interim": true}, then the answer), and
         {"done": true} follows the last one. Each step's tool calls follow its progress line, if any, as
@@ -190,6 +191,9 @@ class WebSocketChannelManager:
                     await ws.send(json.dumps({"error": f"invalid JSON: {exc}"}))
                     continue
                 text: str = data.get("text", "")
+                interrupt = data.get("interrupt") is True
+                if stop := _STOP_WORD.match(text):
+                    interrupt, text = True, text[stop.end():]
                 try:
                     msg = InboundMessage(
                         channel=name,
@@ -204,8 +208,11 @@ class WebSocketChannelManager:
                 # never log msg.images — base64 payloads would flood the log
                 img_note = f" +{len(msg.images)} image(s)" if msg.images else ""
                 logger.info(f"📨 message from {name!r}: {text[:60]!r}{img_note}")
-                if data.get("interrupt") is True or _STOP_WORD.search(msg.text):
+                if interrupt:
                     self._cancel(name, "interrupted by a newer message")
+                    if not msg.text and not msg.images:
+                        await self.turn_done(name)  # nothing to answer, but every message gets its done frame
+                        continue
                 tasks = self._tasks.setdefault(name, set())
                 tasks.add(task := asyncio.create_task(self._dispatch(msg)))
                 task.add_done_callback(tasks.discard)
