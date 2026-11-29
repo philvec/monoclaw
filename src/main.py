@@ -12,6 +12,7 @@ from config import load_config, logger, MEMORY_ENABLED
 from context import ContextManager
 from llm import LLMClient
 from llm_claude import ClaudeCLIClient
+from refusal import RefusalHandler
 from mcp_client import MCPClient, consume_restart_marker
 from memory import MemoryManager
 from memory_store import MemoryStore
@@ -58,7 +59,7 @@ async def main() -> None:
     await mcp.start()
     tool_registry.attach_mcp(mcp)
 
-    agent = AgentLoop(llm, tool_registry, memory, ctx, channel_manager)
+    agent = AgentLoop(llm, tool_registry, memory, ctx, channel_manager, RefusalHandler.from_config(cfg))
     if hasattr(extra, "system_prompt"):
         # read once, before the cache warm-up: fixed for the process, so it stays in the cached prefix
         if inspect.isawaitable(text := extra.system_prompt()):

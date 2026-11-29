@@ -42,7 +42,7 @@ from openai.types.chat import (
     ChatCompletionUserMessageParam,
 )
 from openai.types.chat.chat_completion_message_tool_call_param import ChatCompletionMessageToolCallParam
-from refusal import DECLINED_PREFIX, classify as classify_refusal
+from refusal import RefusalHandler
 from tools import EDIT_IMAGE_TOOL, ToolRegistry
 
 _MAX_TOOL_ITERATIONS = 40
@@ -397,8 +397,10 @@ class AgentLoop:
         memory: MemoryManager,
         ctx: ContextManager,
         channel_manager: WebSocketChannelManager,
+        refusal: RefusalHandler | None = None,
     ) -> None:
         self._llm = llm
+        self._refusal = refusal or RefusalHandler("off")
         self._tool_registry = tool_registry
         self._memory = memory
         self._ctx = ctx
@@ -911,11 +913,10 @@ class AgentLoop:
                 verdict = f"review passed (attempt {review_rejections + 1})" if REVIEWER_ENABLED else "reviewer off"
                 logger.info(f"✅ {verdict} justification={just_preview!r}")
                 # An empty message is rejected before review, so an accepted answer always delivers.
-                out = initial_answer.message
-                # Tagged by code, not the model; history keeps the untagged reply so the model never learns it.
-                if self._memory.refusal_tagging and (refusal := classify_refusal(out)).is_refusal:
-                    logger.info(f"🚫 turn declined on {msg.channel!r}: score {refusal.score} rules={refusal.rules}")
-                    out = DECLINED_PREFIX + out
+                # A refusal is tagged by code, not the model, here and in assistant_msg (the history entry)
+                out, declined = self._refusal.tag(
+                    initial_answer.message, assistant_msg, msg.channel  # type: ignore[arg-type]
+                )
                 preview = out[:120] + ("…" if len(out) > 120 else "")
                 logger.info(f"📤 delivering to {msg.channel!r}: {preview!r}")
                 try:
@@ -925,6 +926,15 @@ class AgentLoop:
                     turn_delivered = True
                 except Exception as exc:
                     logger.warning(f"delivery to {msg.channel!r} skipped: {exc}")
+                if declined and self._refusal.mode == "reroute":
+                    channel = msg.channel
+
+                    async def send(text: str, interim: bool) -> None:
+                        await self._channel_manager.send_full_msg(channel, text, interim=interim)
+
+                    # messages[-1] is this turn's declined reply; the secondary's reply is never stored
+                    if rerouted := await self._refusal.reroute(messages[:-1], channel, send, _strip_markers):
+                        msg.replies.append(rerouted)
                 break
 
             review_rejections += 1

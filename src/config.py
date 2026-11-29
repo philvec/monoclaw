@@ -128,7 +128,20 @@ class SamplingConfig(BaseModel):
     repeat_penalty: float | None = None
 
 
+class SecondaryLLMConfig(BaseModel):
+    # The model a declined turn is rerouted to (tools.refusal_handling=reroute): text in, text out, no tools.
+    base_url: str = ""  # empty = no secondary
+    model: str = "local"
+    api: Literal["openai"] = "openai"  # OpenAI-compatible /chat/completions (llama.cpp, vLLM, OpenAI...)
+    api_key: str = "sk-local"
+    # sent as chat_template_kwargs.enable_thinking (llama.cpp); None = not sent, for servers that reject it
+    enable_thinking: bool | None = False
+    max_tokens: int = 2048
+    timeout_s: float = 180.0
+
+
 class LLMConfig(BaseModel):
+    secondary: SecondaryLLMConfig = SecondaryLLMConfig()
     # "llama": llama.cpp at base_url. "claude-cli": `claude -p` on a Claude subscription (llm_claude.py);
     # base_url and the sampling/thinking settings are then unused, embeddings still go to embeddings_url.
     backend: Literal["llama", "claude-cli"] = "llama"
@@ -171,8 +184,12 @@ class ToolsConfig(BaseModel):
     # progress lines (prose the model writes alongside tool calls): "on" = delivered to the channel,
     # "off" = never, "auto" = the model opts in per turn, only when the user asked for running commentary
     interim_messages: Literal["on", "off", "auto"] = "auto"
-    # a final reply that declines the request (refusal.py, rules, no LLM) is delivered as "[Declined] ..."
-    refusal_tagging: bool = True
+    # A final reply that declines the request (refusal.py, rules, no LLM): "off" = not classified, "flag" =
+    # delivered and stored as "[Declined] ...", "reroute" = flag, then the request also goes to llm.secondary
+    # and its reply is delivered too (never stored). Unset: reroute with a secondary configured, else flag.
+    refusal_handling: Literal["off", "flag", "reroute"] | None = None
+    refusal_tagging: bool | None = None  # DEPRECATED: true = flag, false = off (refusal_handling wins)
+    refusal_reroute_notice: str = "🔀 Rerouting to the second model…"  # the forced progress line
 
 
 class ClassifierConfig(BaseModel):

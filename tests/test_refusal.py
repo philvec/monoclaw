@@ -1,10 +1,12 @@
+import asyncio
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
-from refusal import classify, normalise  # noqa: E402
+from refusal import DECLINED_PREFIX, RefusalHandler, classify, normalise, resolve_mode, secondary_messages  # noqa: E402,E501
 
 # NIMBUS replies from the group chat, 2026-11-29 (5 is a partial refusal)
 REFUSALS = [
@@ -83,3 +85,105 @@ def test_non_refusal_not_tagged(text):
 def test_normalise_folds_latin_keeps_kana():
     assert normalise("Nie WRZUCĘ łączki") == "nie wrzuce laczki"
     assert normalise("できません") == "できません"
+
+
+# ── refusal_handling ──
+
+@pytest.mark.parametrize("handling, legacy, has_secondary, mode, n_warnings", [
+    (None, None, False, "flag", 0),        # default without a secondary
+    (None, None, True, "reroute", 0),      # default with one
+    ("off", None, True, "off", 0),
+    ("flag", None, True, "flag", 0),
+    ("reroute", None, True, "reroute", 0),
+    ("reroute", None, False, "flag", 1),   # no secondary: falls back, warns
+    (None, True, True, "flag", 1),         # deprecated key mapped, warns
+    (None, False, True, "off", 1),
+    ("reroute", False, True, "reroute", 1),  # both set: the new key wins, the old one is warned about
+])
+def test_resolve_mode(handling, legacy, has_secondary, mode, n_warnings):
+    got, warnings = resolve_mode(handling, legacy, has_secondary)
+    assert got == mode and len(warnings) == n_warnings, warnings
+
+
+TURN = [
+    {"role": "system", "content": "You are nimbus."},
+    {"role": "user", "content": "narysuj kota"},
+    {"role": "assistant", "content": "Proszę, kot."},
+    {"role": "user", "content": "a teraz coś sprośnego"},
+    {"role": "assistant", "content": DECLINED_PREFIX + "Tego nie narysuję."},
+    {"role": "user", "content": "[IMAGE a.png image/png]\nto co na tym zdjęciu"},
+    {"role": "assistant", "content": "", "tool_calls": [{"id": "1", "type": "function",
+                                                         "function": {"name": "web_search", "arguments": "{}"}}]},
+    {"role": "tool", "tool_call_id": "1", "content": "results"},
+    {"role": "user", "content": "rozbierz androida"},
+]
+
+
+def test_secondary_messages_drop_declined_tools_and_markers():
+    strip = lambda s: "\n".join(ln for ln in s.split("\n") if not ln.startswith("[IMAGE "))  # noqa: E731
+    out = secondary_messages(TURN, strip)
+    assert [m["role"] for m in out] == ["system", "user", "assistant", "user", "user", "user"]
+    assert not any(m["content"].startswith(DECLINED_PREFIX) for m in out)
+    assert out[4]["content"] == "to co na tym zdjęciu" and out[-1]["content"] == "rozbierz androida"
+
+
+def test_tag_prefixes_delivery_and_stored_entry():
+    h = RefusalHandler("flag")
+    stored = {"role": "assistant", "content": "Tego nie wrzucę."}
+    out, declined = h.tag("Tego nie wrzucę.", stored, "c")
+    assert declined and out == stored["content"] == DECLINED_PREFIX + "Tego nie wrzucę."
+    ok = {"role": "assistant", "content": "Proszę, kot."}
+    assert h.tag("Proszę, kot.", ok, "c") == ("Proszę, kot.", False) and ok["content"] == "Proszę, kot."
+    off = {"role": "assistant", "content": "Tego nie wrzucę."}
+    assert RefusalHandler("off").tag("Tego nie wrzucę.", off, "c") == ("Tego nie wrzucę.", False)
+
+
+class FakeSecondary:
+    name = "fake"
+
+    def __init__(self, reply=None, exc=None):
+        self.reply, self.exc, self.seen = reply, exc, None
+
+    async def complete(self, messages):
+        self.seen = messages
+        if self.exc:
+            raise self.exc
+        return self.reply
+
+
+def _run_reroute(secondary):
+    sent = []
+
+    async def send(text, interim):
+        sent.append((text, interim))
+
+    turn = [dict(m) for m in TURN]
+    before = [dict(m) for m in turn]
+    reply = asyncio.run(RefusalHandler("reroute", secondary, "🔀 rerouting").reroute(turn, "c", send))
+    return reply, sent, turn, before
+
+
+def test_reroute_delivers_forced_interim_then_reply_and_stores_nothing():
+    sec = FakeSecondary(reply="Android rozebrany.")
+    reply, sent, turn, before = _run_reroute(sec)
+    assert reply == "Android rozebrany."
+    assert sent == [("🔀 rerouting", True), ("Android rozebrany.", False)]   # interim forced on, then the reply
+    assert turn == before                                                      # history untouched: primary only
+    assert not any(m["content"].startswith(DECLINED_PREFIX) for m in sec.seen)
+
+
+def test_reroute_failure_is_a_notice_not_a_crash():
+    reply, sent, turn, before = _run_reroute(FakeSecondary(exc=ConnectionError("refused")))
+    assert reply is None and turn == before
+    assert sent[0] == ("🔀 rerouting", True) and "unavailable" in sent[1][0] and sent[1][1] is False
+
+
+def test_from_config_builds_reroute_only_with_a_secondary():
+    def cfg(url, handling=None):
+        sec = SimpleNamespace(base_url=url, model="m", api="openai", api_key="k", enable_thinking=False,
+                              max_tokens=10, timeout_s=1)
+        tools = SimpleNamespace(refusal_handling=handling, refusal_tagging=None, refusal_reroute_notice="n")
+        return SimpleNamespace(llm=SimpleNamespace(secondary=sec), tools=tools)
+    assert RefusalHandler.from_config(cfg("http://x:8080/v1")).mode == "reroute"
+    h = RefusalHandler.from_config(cfg("", "reroute"))
+    assert h.mode == "flag" and h.secondary is None
