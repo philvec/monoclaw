@@ -9,6 +9,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 RUN pip install uv --no-cache-dir
 
+# set (e.g. 2.1.283) to install the Claude Code CLI for LLM__BACKEND=claude-cli
+ARG CLAUDE_CODE_VERSION=""
+RUN if [ -n "$CLAUDE_CODE_VERSION" ]; then \
+      apt-get update && apt-get install -y --no-install-recommends nodejs npm \
+      && npm install -g "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION" && npm cache clean --force \
+      && rm -rf /var/lib/apt/lists/* && claude --version; \
+    fi
+
 WORKDIR /app
 
 COPY pyproject.toml uv.lock ./

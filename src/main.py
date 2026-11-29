@@ -11,6 +11,7 @@ from classifier import FastClassifier
 from config import load_config, logger, MEMORY_ENABLED
 from context import ContextManager
 from llm import LLMClient
+from llm_claude import ClaudeCLIClient
 from mcp_client import MCPClient, consume_restart_marker
 from memory import MemoryManager
 from memory_store import MemoryStore
@@ -21,7 +22,9 @@ from tools import ToolRegistry
 async def main() -> None:
     cfg = load_config()
 
-    llm = LLMClient(cfg.llm)
+    llm = ClaudeCLIClient(cfg.llm) if cfg.llm.backend == "claude-cli" else LLMClient(cfg.llm)
+    claude = f" ({cfg.llm.claude_model}, effort {cfg.llm.claude_effort})" if cfg.llm.backend == "claude-cli" else ""
+    logger.info(f"LLM backend: {cfg.llm.backend}{claude}")
 
     store = MemoryStore(
         Path("./data/memory"),

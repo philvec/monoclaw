@@ -129,6 +129,14 @@ class SamplingConfig(BaseModel):
 
 
 class LLMConfig(BaseModel):
+    # "llama": llama.cpp at base_url. "claude-cli": `claude -p` on a Claude subscription (llm_claude.py);
+    # base_url and the sampling/thinking settings are then unused, embeddings still go to embeddings_url.
+    backend: Literal["llama", "claude-cli"] = "llama"
+    claude_model: str = "claude-opus-5-5"
+    claude_effort: str = "medium"
+    claude_token_file: str = "/run/secrets/claude_oauth_token"  # a `claude setup-token`, re-read every call
+    claude_n_ctx: int = 200000
+    claude_timeout_s: float = 600.0
     base_url: str = "http://localhost:8080/v1"
     embeddings_url: str = ""  # separate embedding server; falls back to base_url if empty
     # Token limits are *_ratio fractions of the context window the server reports (llama.cpp
