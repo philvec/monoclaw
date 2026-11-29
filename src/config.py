@@ -171,6 +171,8 @@ class ToolsConfig(BaseModel):
     # progress lines (prose the model writes alongside tool calls): "on" = delivered to the channel,
     # "off" = never, "auto" = the model opts in per turn, only when the user asked for running commentary
     interim_messages: Literal["on", "off", "auto"] = "auto"
+    # a final reply that declines the request (refusal.py, rules, no LLM) is delivered as "[Declined] ..."
+    refusal_tagging: bool = True
 
 
 class ClassifierConfig(BaseModel):

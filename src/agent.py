@@ -42,6 +42,7 @@ from openai.types.chat import (
     ChatCompletionUserMessageParam,
 )
 from openai.types.chat.chat_completion_message_tool_call_param import ChatCompletionMessageToolCallParam
+from refusal import DECLINED_PREFIX, classify as classify_refusal
 from tools import EDIT_IMAGE_TOOL, ToolRegistry
 
 _MAX_TOOL_ITERATIONS = 40
@@ -910,12 +911,17 @@ class AgentLoop:
                 verdict = f"review passed (attempt {review_rejections + 1})" if REVIEWER_ENABLED else "reviewer off"
                 logger.info(f"✅ {verdict} justification={just_preview!r}")
                 # An empty message is rejected before review, so an accepted answer always delivers.
-                preview = initial_answer.message[:120] + ("…" if len(initial_answer.message) > 120 else "")
+                out = initial_answer.message
+                # Tagged by code, not the model; history keeps the untagged reply so the model never learns it.
+                if self._memory.refusal_tagging and (refusal := classify_refusal(out)).is_refusal:
+                    logger.info(f"🚫 turn declined on {msg.channel!r}: score {refusal.score} rules={refusal.rules}")
+                    out = DECLINED_PREFIX + out
+                preview = out[:120] + ("…" if len(out) > 120 else "")
                 logger.info(f"📤 delivering to {msg.channel!r}: {preview!r}")
                 try:
                     # Text only: every picture went out on its own the moment the tool made it.
-                    await self._channel_manager.send_full_msg(msg.channel, initial_answer.message)
-                    msg.replies.append(initial_answer.message)
+                    await self._channel_manager.send_full_msg(msg.channel, out)
+                    msg.replies.append(out)
                     turn_delivered = True
                 except Exception as exc:
                     logger.warning(f"delivery to {msg.channel!r} skipped: {exc}")

@@ -219,6 +219,11 @@ class MemoryManager:
         """tools.interim_messages (on | off | auto): whether progress lines reach the channel."""
         return self._cfg.interim_messages
 
+    @property
+    def refusal_tagging(self) -> bool:
+        """tools.refusal_tagging: whether a declining final reply is delivered with the [Declined] prefix."""
+        return self._cfg.refusal_tagging
+
     def build_system_prompt(self) -> str:
         """Return system prompt with master memory (changes rarely)."""
         mode = self.interim_mode
