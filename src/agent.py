@@ -43,7 +43,7 @@ from openai.types.chat import (
     ChatCompletionUserMessageParam,
 )
 from openai.types.chat.chat_completion_message_tool_call_param import ChatCompletionMessageToolCallParam
-from refusal import MEMORY_NOTE_PREFIX, REROUTED_KEY, RefusalHandler, primary_view, secondary_view
+from refusal import MEMORY_NOTE_PREFIX, REROUTE_META, REROUTED_KEY, RefusalHandler, primary_view, secondary_view
 from tools import EDIT_IMAGE_TOOL, ToolRegistry
 
 _MAX_TOOL_ITERATIONS = 40
@@ -432,9 +432,9 @@ class AgentLoop:
         """Lend the agent the fast classifier's small model to word its abstention line."""
         self._abstention_line = writer
 
-    def _build_system_prompt(self, interim_mode: str | None = None) -> str:
+    def _build_system_prompt(self, interim_mode: str | None = None, primary: bool = True) -> str:
         return (
-            self._memory.build_system_prompt(interim_mode)
+            self._memory.build_system_prompt(interim_mode, primary)
             + "\n\n"
             + _SCHEMA_INSTRUCTIONS
             + "\n\n"
@@ -642,7 +642,7 @@ class AgentLoop:
         messages: list[ChatCompletionMessageParam] = [
             ChatCompletionSystemMessageParam(
                 role="system",
-                content=self._build_system_prompt("on" if rerouting else None),
+                content=self._build_system_prompt("on", primary=False) if rerouting else self._build_system_prompt(),
             )
         ]
 
@@ -682,6 +682,12 @@ class AgentLoop:
             self._append_to_checkpoint(msg.channel, user_msg)
             self._running[msg.channel] = (messages, len(messages))
         reroute_wanted = False
+        if rerouting:
+            # right before the turn's request (its newest user message); never stored: only what follows
+            # context_len is, and of that only assistant and tool messages
+            last = max(i for i, m in enumerate(messages) if m.get("role") == "user"
+                       and not str(m.get("content")).startswith(MEMORY_NOTE_PREFIX))
+            messages.insert(last, ChatCompletionUserMessageParam(role="user", content=REROUTE_META))
         context_len = len(messages)  # what this pass adds starts here
 
         # Tool execution loop

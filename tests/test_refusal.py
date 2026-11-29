@@ -186,3 +186,12 @@ def test_from_config_builds_reroute_only_with_a_secondary():
     assert RefusalHandler.from_config(cfg("http://x:8080/v1")).mode == "reroute"
     h = RefusalHandler.from_config(cfg("", "reroute"))
     assert h.mode == "flag" and h.secondary_cfg is None
+
+
+def test_primary_only_file_reaches_only_the_primary(tmp_path):
+    from memory import MemoryManager
+    store = SimpleNamespace(read_master_memory=lambda: "MASTER RULES", read_primary_only=lambda: "18. Nie zrobię tego")
+    m = MemoryManager(None, SimpleNamespace(interim_messages="auto"), store)  # type: ignore[arg-type]
+    assert m.build_system_prompt().endswith("MASTER RULES\n\n---\n\n18. Nie zrobię tego")
+    secondary = m.build_system_prompt("on", primary=False)
+    assert "MASTER RULES" in secondary and "Nie zrobię tego" not in secondary

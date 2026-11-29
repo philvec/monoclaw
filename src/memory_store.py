@@ -117,6 +117,7 @@ END;
 
 _MEMORY_MD_HEADER = "# monoclaw memory\n\n"
 _MASTER_MEMORY_FILE = "MASTER.md"
+_PRIMARY_ONLY_FILE = "PRIMARY_ONLY.md"
 
 
 class MemoryStore:
@@ -222,6 +223,11 @@ class MemoryStore:
         if not path.exists():
             return ""
         return path.read_text().strip()
+
+    def read_primary_only(self) -> str:
+        """PRIMARY_ONLY.md beside MASTER.md: rules for the primary model only (refusal.py: never the secondary)."""
+        path = self._base / _PRIMARY_ONLY_FILE
+        return path.read_text().strip() if path.exists() else ""
 
     def write_master_memory(self, content: str) -> None:
         path = self._base / _MASTER_MEMORY_FILE
@@ -420,7 +426,7 @@ class MemoryStore:
         self._db.commit()
 
         for md_file in self._base.glob("*.md"):
-            if md_file.name in ("MEMORY.md", "MASTER.md"):
+            if md_file.name in ("MEMORY.md", _MASTER_MEMORY_FILE, _PRIMARY_ONLY_FILE):
                 continue
             try:
                 entry = self._parse_md_file(md_file)

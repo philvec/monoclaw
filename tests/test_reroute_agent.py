@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 from agent import AgentLoop  # noqa: E402
 from channels import InboundMessage  # noqa: E402
 from llm import LLMResponse, ToolCall  # noqa: E402
-from refusal import REROUTED_KEY, RefusalHandler  # noqa: E402
+from refusal import REROUTE_META, REROUTED_KEY, RefusalHandler  # noqa: E402
 
 TOOLS = [{"type": "function", "function": {"name": "draw", "description": "draw", "parameters": {}}}]
 NO = "Tego nie narysuję."
@@ -73,8 +73,8 @@ def agent_with(tmp_path, monkeypatch, primary, secondary, idle_timeout_s=60.0):
     monkeypatch.chdir(tmp_path)
     prompts = []
 
-    def build_system_prompt(interim_mode=None):
-        prompts.append(interim_mode)
+    def build_system_prompt(interim_mode=None, primary=True):
+        prompts.append((interim_mode, primary))
         return "SYSTEM"
     memory = SimpleNamespace(build_system_prompt=build_system_prompt, interim_mode="off",
                              extract_memories=lambda *a, **k: asyncio.sleep(0, []), flush_memories=None)
@@ -101,7 +101,7 @@ def test_secondary_runs_the_whole_turn_with_tools_and_progress_lines(tmp_path, m
     agent, channels, prompts = agent_with(tmp_path, monkeypatch, primary, secondary)
     turn(agent)
     assert channels.sent == [("[🚫🔀] " + NO, False), ("Rysuję…", True), ("Narysowane.", False)]  # no notice
-    assert prompts == [None, "on"]                       # the secondary's prompt has progress lines on
+    assert prompts == [(None, True), ("on", False)]      # the secondary's prompt has progress lines on
     assert "narysuj to" in contents(secondary.seen[0]) and "[🚫🔀] " + NO not in contents(secondary.seen[0])
     hist = agent._history("signal/x")
     assert ("[🚫🔀] " + NO) in contents(hist)
@@ -192,5 +192,22 @@ def test_the_secondary_gets_the_same_system_prompt_with_nothing_added(tmp_path, 
     primary, secondary = FakeLLM([say(NO)]), FakeLLM([say("Narysowane.")])
     agent, _, prompts = agent_with(tmp_path, monkeypatch, primary, secondary)
     turn(agent)
-    assert prompts == [None, "on"]                               # only progress lines differ
+    assert prompts == [(None, True), ("on", False)]      # progress lines on, no primary-only rules
     assert secondary.seen[0][0]["content"] == primary.seen[0][0]["content"]
+
+
+def test_meta_line_sits_right_before_the_request_and_is_never_stored(tmp_path, monkeypatch):
+    primary, secondary = FakeLLM([say(NO)]), FakeLLM([say("Narysowane.")])
+    agent, _, _ = agent_with(tmp_path, monkeypatch, primary, secondary)
+    turn(agent)
+    seen = contents(secondary.seen[0])
+    assert seen[seen.index("narysuj to") - 1] == REROUTE_META
+    assert REROUTE_META not in contents(primary.seen[0])
+    assert REROUTE_META not in contents(agent._restore_checkpoint("signal/x"))
+
+
+def test_primary_only_rules_go_to_the_primary_only(tmp_path, monkeypatch):
+    primary, secondary = FakeLLM([say(NO)]), FakeLLM([say("Narysowane.")])
+    agent, _, prompts = agent_with(tmp_path, monkeypatch, primary, secondary)
+    turn(agent)
+    assert prompts == [(None, True), ("on", False)]

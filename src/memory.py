@@ -219,17 +219,16 @@ class MemoryManager:
         """tools.interim_messages (on | off | auto): whether progress lines reach the channel."""
         return self._cfg.interim_messages
 
-    def build_system_prompt(self, interim_mode: str | None = None) -> str:
+    def build_system_prompt(self, interim_mode: str | None = None, primary: bool = True) -> str:
         """Return system prompt with master memory (changes rarely). interim_mode overrides
-        tools.interim_messages (a rerouted pass always delivers its progress lines)."""
+        tools.interim_messages (a rerouted pass always delivers its progress lines); PRIMARY_ONLY.md is
+        appended for the primary model only (primary=False: refusal.py's secondary)."""
         mode = interim_mode or self.interim_mode
         base = _BASE_SYSTEM_PROMPT.replace(_PROGRESS_SLOT, _PROGRESS_PROMPTS[mode]).replace(
             _EXTRA_INPUT_SLOT, _EXTRA_INPUT[mode]
         ) + ("\n" + _MEMORY_PROMPT if MEMORY_ENABLED else "")
-        master = self._store.read_master_memory()
-        if master:
-            return base + "\n\n---\n\n" + master
-        return base
+        parts = [self._store.read_master_memory(), self._store.read_primary_only() if primary else ""]
+        return "\n\n---\n\n".join([base, *(p for p in parts if p)])
 
     async def extract_memories(self, conversation: list[ChatCompletionMessageParam]) -> list[MemoryOperation]:
         """Post-turn: extract and apply memory operations. Returns ops performed."""
