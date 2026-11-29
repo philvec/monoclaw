@@ -42,7 +42,7 @@ from openai.types.chat import (
     ChatCompletionUserMessageParam,
 )
 from openai.types.chat.chat_completion_message_tool_call_param import ChatCompletionMessageToolCallParam
-from refusal import RefusalHandler
+from refusal import RefusalHandler, without_declined
 from tools import EDIT_IMAGE_TOOL, ToolRegistry
 
 _MAX_TOOL_ITERATIONS = 40
@@ -576,10 +576,38 @@ class AgentLoop:
                 self._foreground_idle.set()
 
     async def _process(self, msg: InboundMessage, preamble: str | None = None) -> None:
-        """Run one full agent turn: LLM call, tool loop, checkpoint, memory extraction."""
-        await self._process_inner(msg, preamble)
+        """Run one full agent turn: LLM call, tool loop, checkpoint, memory extraction. A turn declined in
+        reroute mode (refusal.py) then runs again, whole, on the secondary model."""
+        if await self._process_inner(msg, preamble) and msg.channel != CRON_CHANNEL:
+            await self._reroute(msg)
 
-    async def _process_inner(self, msg: InboundMessage, preamble: str | None = None) -> None:
+    async def _reroute(self, msg: InboundMessage) -> None:
+        """The declined turn again on llm.secondary: all tools, until its answer, progress lines forced on,
+        history without [Declined] replies; nothing of it is stored."""
+        ch = msg.channel
+        try:
+            await self._channel_manager.send_full_msg(ch, self._refusal.notice, interim=True)
+        except Exception as exc:
+            logger.warning(f"🔀 reroute notice to {ch!r} skipped: {exc}")
+        try:
+            llm = await self._refusal.secondary_llm()
+        except Exception as exc:
+            logger.error(f"🔀 secondary {self._refusal.secondary_cfg.base_url} unreachable for {ch!r}: {exc!r}")
+            try:
+                await self._channel_manager.send_full_msg(ch, "(The second model is unavailable right now.)")
+            except Exception as send_exc:
+                logger.warning(f"🔀 unavailability notice to {ch!r} skipped: {send_exc}")
+            return
+        logger.info(f"🔀 rerouting the declined turn on {ch!r} to {self._refusal.secondary_cfg.model}")
+        await self._process_inner(msg, None, reroute_llm=llm)
+
+    async def _process_inner(
+        self, msg: InboundMessage, preamble: str | None = None, reroute_llm: LLMClient | None = None
+    ) -> bool:
+        """One pass of a turn. -> whether it was declined and should be rerouted. reroute_llm: this is the
+        rerouted pass (see _reroute): that model, the stored turn as context, nothing stored."""
+        llm = reroute_llm or self._llm
+        rerouting = reroute_llm is not None
         # Assemble turn messages, starting with the system prompt
         messages: list[ChatCompletionMessageParam] = [
             ChatCompletionSystemMessageParam(
@@ -599,24 +627,29 @@ class AgentLoop:
                 )
             )
             history = self._histories[msg.channel] = []
-        messages.extend(history)
+        if rerouting:
+            # the declined pass stored this turn's note, request and work; only [Declined] replies go
+            messages.extend(without_declined(history))  # type: ignore[arg-type]
+        else:
+            messages.extend(history)
 
-        # Pre-message note built by the dispatch layer (main.on_message / handle_cron): channel +
-        # datetime context, plus any fast-classifier error. A user note because system role isn't
-        # allowed mid-conversation. It is persisted with the turn — history is built from `messages`
-        # below — so past turns keep their timestamps (and any classifier error).
-        if preamble:
-            messages.append(ChatCompletionUserMessageParam(role="user", content=preamble))
+            # Pre-message note built by the dispatch layer (main.on_message / handle_cron): channel +
+            # datetime context, plus any fast-classifier error. A user note because system role isn't
+            # allowed mid-conversation. It is persisted with the turn — history is built from `messages`
+            # below — so past turns keep their timestamps (and any classifier error).
+            if preamble:
+                messages.append(ChatCompletionUserMessageParam(role="user", content=preamble))
 
-        # Images are written to disk here and referenced by marker; raises before any history is
-        # touched, so a failed write leaves no partial state.
-        user_msg = ChatCompletionUserMessageParam(role="user", content=_persist_user_content(msg))
-        messages.append(user_msg)
+            # Images are written to disk here and referenced by marker; raises before any history is
+            # touched, so a failed write leaves no partial state.
+            user_msg = ChatCompletionUserMessageParam(role="user", content=_persist_user_content(msg))
+            messages.append(user_msg)
 
-        # Archive inbound message immediately so it survives any mid-turn failure
-        history.append(user_msg)
-        self._append_to_checkpoint(msg.channel, user_msg)
-        self._running[msg.channel] = (messages, len(messages))
+            # Archive inbound message immediately so it survives any mid-turn failure
+            history.append(user_msg)
+            self._append_to_checkpoint(msg.channel, user_msg)
+            self._running[msg.channel] = (messages, len(messages))
+        reroute_wanted = False
 
         # Tool execution loop
         iterations = 0
@@ -629,7 +662,8 @@ class AgentLoop:
         call_counts: dict[str, int] = {}  # identical tool calls this turn — see _REPEATED_CALL_LIMIT
         tool_counts: dict[str, int] = {}  # calls per tool NAME this turn (reporting only)
         seen_interims: set[str] = set()  # interim lines already delivered this turn (dedup)
-        interim_on: bool | None = None  # progress lines this turn, decided at its first tool step
+        # progress lines this turn, decided at its first tool step; always on in a rerouted pass
+        interim_on: bool | None = True if rerouting else None
         reel: list[str] = []  # markers for pictures made this turn; edit_image replaces its source
 
         while iterations < _MAX_TOOL_ITERATIONS:
@@ -637,8 +671,9 @@ class AgentLoop:
 
             # Phase 1: tool-capable call (no response_model/response_format — lets model call tools freely)
             logger.info(f"🤖 LLM call start (iter={iterations}, msgs={len(messages)})")
-            response = await self._llm.chat(_with_images(messages, reel), tools=self._tool_registry.definitions)
-            self._ctx.update(response)
+            response = await llm.chat(_with_images(messages, reel), tools=self._tool_registry.definitions)
+            if not rerouting:  # the context size that triggers compaction is the primary model's
+                self._ctx.update(response)
 
             if response.finish_reason != "error":
                 llm_ok = True
@@ -839,7 +874,7 @@ class AgentLoop:
                         ),
                     )
                 )
-                struct_resp = await self._llm.chat(
+                struct_resp = await llm.chat(
                     _with_images(struct_msgs, reel), response_model=Answer, enable_thinking=_ANSWER_THINKING
                 )
                 initial_answer: Answer | None = struct_resp.parsed if isinstance(struct_resp.parsed, Answer) else None
@@ -918,7 +953,7 @@ class AgentLoop:
                     initial_answer.message, assistant_msg, msg.channel  # type: ignore[arg-type]
                 )
                 preview = out[:120] + ("…" if len(out) > 120 else "")
-                logger.info(f"📤 delivering to {msg.channel!r}: {preview!r}")
+                logger.info(f"{'🔀 rerouted reply' if rerouting else '📤 delivering'} to {msg.channel!r}: {preview!r}")
                 try:
                     # Text only: every picture went out on its own the moment the tool made it.
                     await self._channel_manager.send_full_msg(msg.channel, out)
@@ -926,15 +961,8 @@ class AgentLoop:
                     turn_delivered = True
                 except Exception as exc:
                     logger.warning(f"delivery to {msg.channel!r} skipped: {exc}")
-                if declined and self._refusal.mode == "reroute":
-                    channel = msg.channel
-
-                    async def send(text: str, interim: bool) -> None:
-                        await self._channel_manager.send_full_msg(channel, text, interim=interim)
-
-                    # messages[-1] is this turn's declined reply; the secondary's reply is never stored
-                    if rerouted := await self._refusal.reroute(messages[:-1], channel, send, _strip_markers):
-                        msg.replies.append(rerouted)
+                # a rerouted pass that declines too is only flagged: one reroute per turn
+                reroute_wanted = declined and self._refusal.mode == "reroute" and not rerouting
                 break
 
             review_rejections += 1
@@ -985,6 +1013,9 @@ class AgentLoop:
                 await self._channel_manager.send_full_msg(msg.channel, fallback)
             except Exception as exc:
                 logger.warning(f"parse-exhaustion fallback delivery to {msg.channel!r} skipped: {exc}")
+
+        if rerouting:
+            return False  # the rerouted pass is delivered and logged only: no history, compaction or memory
 
         # Persist turn to session history.
         # Strip the review trial — the rejected Answer attempts and the reviewer's feedback — but
@@ -1054,6 +1085,7 @@ class AgentLoop:
             else:
                 self._extract_cancel_count[ch] = 0
                 self._pending_extract[ch] = asyncio.create_task(self._run_extract_memories(ch), name="extract")
+        return reroute_wanted
 
     async def _deliver_sound(self, channel: str, marker: re.Match, rest: str) -> str:
         """A tool's sound goes to the user the moment it is made, like a picture: an attachment the client

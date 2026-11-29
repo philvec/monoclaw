@@ -129,15 +129,12 @@ class SamplingConfig(BaseModel):
 
 
 class SecondaryLLMConfig(BaseModel):
-    # The model a declined turn is rerouted to (tools.refusal_handling=reroute): text in, text out, no tools.
+    # The model a declined turn is rerouted to (tools.refusal_handling=reroute): it runs the whole turn, tools
+    # included, through monoclaw's own LLMClient, so it must be a llama.cpp server (OpenAI API + llama.cpp extras).
     base_url: str = ""  # empty = no secondary
-    model: str = "local"
-    api: Literal["openai"] = "openai"  # OpenAI-compatible /chat/completions (llama.cpp, vLLM, OpenAI...)
-    api_key: str = "sk-local"
-    # sent as chat_template_kwargs.enable_thinking (llama.cpp); None = not sent, for servers that reject it
-    enable_thinking: bool | None = False
-    max_tokens: int = 2048
-    timeout_s: float = 180.0
+    model: str = "local"  # a label for the logs; llama.cpp serves the model it was started with
+    api: Literal["llama.cpp"] = "llama.cpp"
+    enable_thinking: bool = False
 
 
 class LLMConfig(BaseModel):

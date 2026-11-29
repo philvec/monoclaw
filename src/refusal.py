@@ -12,22 +12,22 @@ apology for a mistake.
 RefusalHandler (tools.refusal_handling, built in main.py, used by agent.py at the turn's delivery):
   off      nothing is classified
   flag     a refusal is delivered and stored as DECLINED_PREFIX + reply, logged 🚫
-  reroute  flag, then a forced progress line, then the same request goes to llm.secondary (text only, no
-           tools) with this turn's declined reply and every earlier [Declined] reply left out; its reply is
-           delivered too, logged 🔀, and never stored. An unreachable secondary yields a short notice.
+  reroute  flag, then a forced progress line, then the agent runs the whole turn again on llm.secondary
+           (agent.py, reroute=True): all tools, until its final answer, over the history with every
+           [Declined] reply removed (without_declined). Progress lines forced on; logged 🔀; nothing of
+           that pass is stored. An unreachable secondary yields a short notice.
 """
+import asyncio
 import logging
 import re
 import unicodedata
-from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
-
-from openai import AsyncOpenAI
 
 logger = logging.getLogger("monoclaw")
 
 DECLINED_PREFIX = "[Declined] "
+READY_TIMEOUT_S = 30  # the secondary's llama.cpp server must answer /models within this
 THRESHOLD = 1.0
 
 
@@ -115,91 +115,45 @@ def resolve_mode(handling: str | None, legacy_tagging: bool | None, has_secondar
     return handling, warnings
 
 
-def secondary_messages(messages: list[dict], clean: Callable[[str], str] = lambda s: s) -> list[dict]:
-    """The secondary model's prompt from a turn's messages (without this turn's declined reply): system,
-    user and plain assistant text only (no tool calls or results, as the secondary has no tools), every
-    [Declined] reply left out, string contents passed through clean (e.g. image-marker stripping)."""
-    out = []
-    for m in messages:
-        role, content = m.get("role"), m.get("content")
-        if role not in ("system", "user", "assistant") or not isinstance(content, str):
-            continue
-        if role == "assistant" and (m.get("tool_calls") or content.startswith(DECLINED_PREFIX)):
-            continue
-        if text := clean(content).strip():
-            out.append({"role": role, "content": text})
-    return out
-
-
-class Secondary:
-    """An OpenAI-compatible chat model (llm.secondary): text in, text out."""
-
-    def __init__(self, cfg: Any) -> None:
-        self._cfg = cfg
-        self._client = AsyncOpenAI(base_url=cfg.base_url, api_key=cfg.api_key, timeout=cfg.timeout_s, max_retries=0)
-        self.name = f"{cfg.model} @ {cfg.base_url}"
-
-    async def complete(self, messages: list[dict]) -> str:
-        extra = {} if self._cfg.enable_thinking is None else {
-            "chat_template_kwargs": {"enable_thinking": self._cfg.enable_thinking}}
-        resp = await self._client.chat.completions.create(
-            model=self._cfg.model, messages=messages, max_tokens=self._cfg.max_tokens,  # type: ignore[arg-type]
-            extra_body=extra or None)
-        text = (resp.choices[0].message.content or "").strip()
-        if not text:
-            raise RuntimeError(f"empty reply (finish_reason={resp.choices[0].finish_reason})")
-        return text
-
-
-Send = Callable[[str, bool], Awaitable[None]]  # (text, interim)
+def without_declined(messages: list[dict]) -> list[dict]:
+    """messages without any [Declined] assistant reply; everything else (every user message, tool calls and
+    results) kept in order."""
+    return [m for m in messages if not (m.get("role") == "assistant" and isinstance(m.get("content"), str)
+                                        and m["content"].startswith(DECLINED_PREFIX))]
 
 
 class RefusalHandler:
-    def __init__(self, mode: str, secondary: Secondary | None = None, notice: str = "") -> None:
-        self.mode, self.secondary, self.notice = mode, secondary, notice
+    def __init__(self, mode: str, secondary_cfg: Any = None, notice: str = "") -> None:
+        self.mode, self.secondary_cfg, self.notice = mode, secondary_cfg, notice
+        self._secondary_llm: Any = None
 
     @classmethod
     def from_config(cls, cfg: Any) -> "RefusalHandler":
-        sec_cfg = cfg.llm.secondary
-        mode, warnings = resolve_mode(cfg.tools.refusal_handling, cfg.tools.refusal_tagging, bool(sec_cfg.base_url))
+        sec = cfg.llm.secondary
+        mode, warnings = resolve_mode(cfg.tools.refusal_handling, cfg.tools.refusal_tagging, bool(sec.base_url))
         for w in warnings:
             logger.warning(f"⚠️ {w}")
-        secondary = Secondary(sec_cfg) if mode == "reroute" else None
-        logger.info(f"refusal handling: {mode}" + (f" (secondary {secondary.name})" if secondary else ""))
-        return cls(mode, secondary, cfg.tools.refusal_reroute_notice)
+        where = f" (secondary {sec.model} @ {sec.base_url})" if mode == "reroute" else ""
+        logger.info(f"refusal handling: {mode}{where}")
+        return cls(mode, sec if mode == "reroute" else None, cfg.tools.refusal_reroute_notice)
 
     def tag(self, reply: str, stored: dict, channel: str) -> tuple[str, bool]:
         """-> (text to deliver, declined). A refusal is prefixed in the delivered text and in `stored`, the
-        turn's history entry, so later reroutes can leave it out by the prefix. Off: no classification."""
+        turn's history entry, so a reroute can leave it out by the prefix. Off: no classification."""
         if self.mode == "off" or not (verdict := classify(reply)).is_refusal:
             return reply, False
         logger.info(f"🚫 turn declined on {channel!r}: score {verdict.score} rules={verdict.rules}")
         stored["content"] = DECLINED_PREFIX + str(stored.get("content") or "")
         return DECLINED_PREFIX + reply, True
 
-    async def reroute(self, messages: list[dict], channel: str, send: Send,
-                      clean: Callable[[str], str] = lambda s: s) -> str | None:
-        """The declined request to the secondary model; its reply (or a failure notice) goes out through send.
-        messages: the turn without its declined reply. Never modified, never raises. -> the reply or None."""
-        assert self.secondary is not None
-        logger.info(f"🔀 rerouting the declined turn on {channel!r} to {self.secondary.name}")
-        try:
-            await send(self.notice, True)  # forced progress line, whatever tools.interim_messages says
-        except Exception as exc:
-            logger.warning(f"🔀 reroute notice to {channel!r} skipped: {exc}")
-        try:
-            reply = await self.secondary.complete(secondary_messages(messages, clean))
-        except Exception as exc:
-            logger.error(f"🔀 reroute to {self.secondary.name} failed on {channel!r}: {exc!r}")
-            try:
-                await send(f"(The second model is unavailable: {type(exc).__name__})", False)
-            except Exception as send_exc:
-                logger.warning(f"🔀 reroute failure notice to {channel!r} skipped: {send_exc}")
-            return None
-        logger.info(f"🔀 rerouted reply to {channel!r}: {reply[:120]!r}" + ("…" if len(reply) > 120 else ""))
-        try:
-            await send(reply, False)
-        except Exception as exc:
-            logger.warning(f"🔀 rerouted reply to {channel!r} skipped: {exc}")
-            return None
-        return reply
+    async def secondary_llm(self) -> Any:
+        """monoclaw's llama.cpp client for llm.secondary, made on first use. Raises when the server does not
+        answer within READY_TIMEOUT_S (fetch_context_window alone would wait for it forever)."""
+        if self._secondary_llm is None:
+            from config import LLMConfig
+            from llm import LLMClient
+            llm = LLMClient(LLMConfig(base_url=self.secondary_cfg.base_url,
+                                      enable_thinking=self.secondary_cfg.enable_thinking))
+            await asyncio.wait_for(llm.fetch_context_window(), READY_TIMEOUT_S)
+            self._secondary_llm = llm
+        return self._secondary_llm
