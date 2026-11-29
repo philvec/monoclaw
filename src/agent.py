@@ -46,7 +46,6 @@ from tools import EDIT_IMAGE_TOOL, ToolRegistry
 
 _MAX_TOOL_ITERATIONS = 40
 _REPEATED_CALL_LIMIT = 1  # identical (name, args) executions per turn before the call is refused
-_TOOL_CALLS_PER_TURN_LIMIT = 6  # per tool NAME — catches loops that vary one argument to evade the above
 _MAX_EXTRACT_CANCELS = 8  # force extraction after this many consecutive deferrals
 _HISTORY_DIR = Path("./data/history")  # one <quoted channel>.jsonl per channel, created on its first message
 
@@ -622,7 +621,7 @@ class AgentLoop:
         review_start_idx = -1  # index in messages where first Answer was appended
         review_accepted = False
         call_counts: dict[str, int] = {}  # identical tool calls this turn — see _REPEATED_CALL_LIMIT
-        tool_counts: dict[str, int] = {}  # calls per tool NAME this turn — see _TOOL_CALLS_PER_TURN_LIMIT
+        tool_counts: dict[str, int] = {}  # calls per tool NAME this turn (reporting only)
         seen_interims: set[str] = set()  # interim lines already delivered this turn (dedup)
         reel: list[str] = []  # markers for pictures made this turn; edit_image replaces its source
 
@@ -734,18 +733,7 @@ class AgentLoop:
                     logger.info(f"🔧 tool call: {tc.name!r} args={args_preview}")
                     call_counts[sig] = call_counts.get(sig, 0) + 1
                     tool_counts[tc.name] = tool_counts.get(tc.name, 0) + 1
-                    if tool_counts[tc.name] > _TOOL_CALLS_PER_TURN_LIMIT:
-                        # The signature guard below is evaded by varying one argument: the observed
-                        # loop wrote its reply to four differently-named files in a row.
-                        logger.warning(f"🔁 blocked {tc.name!r} — {tool_counts[tc.name]} calls this turn")
-                        result = (
-                            f"error: you have called {tc.name} {tool_counts[tc.name] - 1} times this turn, "
-                            "which is well past what this task needs. Changing an argument and calling it "
-                            "again is not progress. Note your reply reaches the user through the `message` "
-                            "field of your answer — it is delivered automatically, so it does not need to be "
-                            "written to a file or sent with another tool. Write your answer now."
-                        )
-                    elif call_counts[sig] > _REPEATED_CALL_LIMIT:
+                    if call_counts[sig] > _REPEATED_CALL_LIMIT:
                         # Observed live: 13 consecutive identical write_file calls creating a Python
                         # "runner" script, narrating "I'll run it" each time and never calling run_command.
                         # Repeating a call that already succeeded cannot make progress — say so.
