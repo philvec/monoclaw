@@ -135,8 +135,9 @@ class SecondaryLLMConfig(BaseModel):
     model: str = "local"  # a label for the logs; llama.cpp serves the model it was started with
     api: Literal["llama.cpp"] = "llama.cpp"
     enable_thinking: bool = False
-    # the rerouted pass is given up after this long without a progress line (each one resets it)
-    idle_timeout_s: float = 60.0
+    # the rerouted pass is given up after this long without a progress line (each one resets it); the first
+    # one comes only after the model has read the whole history (a 27B at ~270 tok/s: minutes on long chats)
+    idle_timeout_s: float = 600.0
 
 
 class LLMConfig(BaseModel):

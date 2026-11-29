@@ -49,13 +49,14 @@ class FakeLLM:
 
 class FakeChannels:
     def __init__(self):
-        self.sent = []
+        self.sent, self.log = [], []
 
     async def send_full_msg(self, channel, text, images=None, interim=False):
         self.sent.append((text, interim))
+        self.log.append(("msg", text))
 
     async def send_chunk(self, channel, text, images=None):
-        pass
+        self.log.append(("chunk", text))
 
     async def tool_calls(self, channel, calls):
         pass
@@ -169,3 +170,19 @@ def test_secondary_declining_again_is_only_flagged(tmp_path, monkeypatch):
     agent, channels, _ = agent_with(tmp_path, monkeypatch, FakeLLM([say(NO)]), secondary)
     turn(agent)
     assert channels.sent[-1][0] == "[🚫🔀] Ja też tego nie narysuję." and len(secondary.seen) == 1
+
+
+def test_typing_restarts_as_soon_as_the_reroute_begins(tmp_path, monkeypatch):
+    seen_log_at_first_call = []
+    secondary = FakeLLM([say("Narysowane.")])
+    agent, channels, _ = agent_with(tmp_path, monkeypatch, FakeLLM([say(NO)]), secondary)
+    chat = secondary.chat
+
+    async def spy(*a, **k):
+        seen_log_at_first_call.append(list(channels.log))
+        return await chat(*a, **k)
+    secondary.chat = spy
+    turn(agent)
+    log = seen_log_at_first_call[0]
+    declined_at = log.index(("msg", "[🚫🔀] " + NO))
+    assert ("chunk", "") in log[declined_at + 1:]     # typing on again before the secondary even starts

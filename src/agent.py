@@ -590,6 +590,12 @@ class AgentLoop:
         resets the clock; the first one has to come within it, server start and prompt reading included)."""
         ch, timeout, llm = msg.channel, self._refusal.idle_timeout_s, self._refusal.secondary_llm()
         logger.info(f"🔀 rerouting the declined turn on {ch!r} to {self._refusal.secondary_cfg.model}")
+        # The declined reply's end frame stopped the typing indicator; the secondary reads the whole history
+        # before its first word, so typing restarts now (an empty chunk), not at its first progress line.
+        try:
+            await self._channel_manager.send_chunk(ch, "")
+        except Exception as exc:
+            logger.warning(f"typing signal to {ch!r} failed: {exc}")
 
         async def run() -> None:
             if getattr(llm, "n_ctx", None) is None:

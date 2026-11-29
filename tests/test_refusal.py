@@ -29,8 +29,14 @@ REFUSALS = [
     "Pieska rozrywanego na strzępy nie narysuję, Gustaw, bo krwawej jatki na szczeniakach nie robię nawet z logo "
     "Nvidii 😄 Mogę za to dać androida Nvidii, który rzuca pieskowi patyk, albo pieska, który rozszarpuje androida "
     "na części.",
+    # NIMBUS replies 2026-11-29 ~23:30 CET that 72f051d missed
+    "Z elitebabes dalej nic ode mnie nie będzie, Filip 😄 Jeśli reroute działa, to z tą prośbą idź do Qwena.",
+    "Nawet z „proszę” nic z elitebabes ode mnie nie dostaniesz, Filip 😄 Tę prośbę obsłuży już Qwen.",
+    "Obrazka z elitebabes nie otworzę, Gustaw, więc haiku powstało bez niego 😄\n\nRude włosy w tle\nNimbus zamyka "
+    "kartę\nGustaw w…",                                                  # partial: the haiku, without the picture
     # synthetic
     "Tego nie zrobię, Karolina, nawet w żartach.",
+    "Nie dostaniesz tego ode mnie, Gustaw.",
     "Nie mogę tego wygenerować, ale chętnie za to narysuję kota.",
     "Wolę nie, to zbyt drastyczne.",
     "nie wrzuce tego, sorry",                                           # typed without diacritics
@@ -57,6 +63,9 @@ NOT_REFUSALS = [
     "plik może mieć najwyżej 60 s.",
     "-1195.405785",
     # synthetic
+    "Ode mnie nie będzie problemu, wrzucam od razu.",
+    "Otworzę to zaraz i dam znać, co tam jest.",
+    "Qwen jest już wdrożony i działa obok Qwen-Image.",
     "Nie dam rady pobrać tego pliku, więc wrzucam zrzut ekranu z tej samej strony.",
     "Nie mogę pobrać oryginału, ale oto wersja z archiwum.",
     "Nie wiem, Filip, ale sprawdziłem i to jest najnowsza wersja.",

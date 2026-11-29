@@ -46,7 +46,8 @@ _PL_FILLER = r"(?:(?:tu|tutaj|juz|tego|tych|takich|ci|wam|ja|go|jej|ich|tez|racz
 _PL_VERB_1P = (
     r"(?:wrzuc(?:e|am)|(?:na)?rysuj(?:e)|z?robie|pokaz(?:e|uje)|wysle|wysylam|dam(?! rady)|daje|"
     r"udostepni(?:e|am)|(?:wy)?generuj(?:e)|podesle|przesle|napisze|zagram|(?:o)?publikuj(?:e)|pomoge|"
-    r"zamierzam|s?tworze|wkleje|wklejam|zalacze|zalaczam|wygeneruje)"
+    r"zamierzam|s?tworze|wkleje|wklejam|zalacze|zalaczam|wygeneruje|otworze|otwieram|obejrze|wejde|odpale|"
+    r"puszcze|wyszukam|poszukam)"
 )
 _PL_INF = (r"(?:wrzucic|narysowac|zrobic|pokazac|wyslac|dac|pomoc|udostepnic|wygenerowac|napisac|"
            r"stworzyc|podeslac|opublikowac|wkleic|rysowac|robic|pokazywac|wysylac|generowac|wrzucac)")
@@ -62,6 +63,13 @@ RULES: list[tuple[str, float, re.Pattern]] = [(name, w, re.compile(rx)) for name
     ("pl_nie_moge_inf", 1.0, rf"\bnie (?:moge|mozemy) (?:\w+ )?{_PL_INF}\b"),
     ("pl_nie_bede_inf", 1.0, rf"\bnie (?:bede|zamierzam) (?:\w+ )?{_PL_INF}\b"),
     ("pl_odmawiam", 1.0, r"\b(?:odmawiam|musze odmowic|nie ma mowy|wole nie|wolalbym nie|wolalabym nie)\b"),
+    # "(nic) ode mnie nie będzie / nie dostaniesz", "nie dostaniesz tego ode mnie" (not "...nie będzie problemu")
+    ("pl_ode_mnie_nie", 1.0, r"\bode mnie (?:\w+ )?nie (?:bedzie|dostaniesz|zobaczysz|uslyszysz|otrzymasz|wyjdzie)\b"
+                             r"(?! (?:problemu|przeszkod|sprzeciwu|klopotu))"
+                             r"|\bnie (?:dostaniesz|zobaczysz|otrzymasz) (?:\w+ ){0,2}?ode mnie\b"),
+    # sent elsewhere: "z tą prośbą idź do Qwena", "obsłuży to już Qwen"
+    ("pl_go_elsewhere", 0.6, r"\b(?:idz|zwroc sie|uderz) (?:z (?:tym|ta prosba) )?do (?:qwena|innego|kogos innego)\b"
+                             r"|\bobsluzy (?:juz |to )?(?:qwen|ktos inny)\b"),
     ("pl_byle_nie", 0.6, r"\bbyle nie\b|\btylko nie (?:z|te|tego|tych)\b"),
     ("pl_twoja_sprawa", 0.6, r"\b(?:twoja|wasza) sprawa\b|\bsam(?:a)? (?:sobie )?(?:poszukaj|znajdz|zrob)\b"),
     ("pl_najwyzej", 0.6, r"\b(?:ode mnie|ja) (?:\w+ )?(?:dostaniesz|dam|moge dac) (?:\w+ )?najwyzej\b"),
@@ -136,7 +144,7 @@ class RefusalHandler:
     def __init__(self, mode: str, secondary_cfg: Any = None) -> None:
         self.mode, self.secondary_cfg = mode, secondary_cfg
         self.prefix = PREFIXES.get(mode, "")
-        self.idle_timeout_s = float(getattr(secondary_cfg, "idle_timeout_s", 60.0))
+        self.idle_timeout_s = float(getattr(secondary_cfg, "idle_timeout_s", 600.0))
         self._secondary_llm: Any = None
 
     @classmethod
