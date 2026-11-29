@@ -135,6 +135,8 @@ class SecondaryLLMConfig(BaseModel):
     model: str = "local"  # a label for the logs; llama.cpp serves the model it was started with
     api: Literal["llama.cpp"] = "llama.cpp"
     enable_thinking: bool = False
+    # the rerouted pass is given up after this long without a progress line (each one resets it)
+    idle_timeout_s: float = 60.0
 
 
 class LLMConfig(BaseModel):
@@ -182,11 +184,10 @@ class ToolsConfig(BaseModel):
     # "off" = never, "auto" = the model opts in per turn, only when the user asked for running commentary
     interim_messages: Literal["on", "off", "auto"] = "auto"
     # A final reply that declines the request (refusal.py, rules, no LLM): "off" = not classified, "flag" =
-    # delivered and stored as "[Declined] ...", "reroute" = flag, then the request also goes to llm.secondary
-    # and its reply is delivered too (never stored). Unset: reroute with a secondary configured, else flag.
+    # delivered and stored as "[🚫] ...", "reroute" = "[🚫🔀] ...", then llm.secondary runs the whole turn
+    # again. Unset: reroute with a secondary configured, else flag.
     refusal_handling: Literal["off", "flag", "reroute"] | None = None
     refusal_tagging: bool | None = None  # DEPRECATED: true = flag, false = off (refusal_handling wins)
-    refusal_reroute_notice: str = "🔀 Rerouting to the second model…"  # the forced progress line
 
 
 class ClassifierConfig(BaseModel):

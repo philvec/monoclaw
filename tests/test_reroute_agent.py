@@ -1,5 +1,5 @@
-"""A declined turn in reroute mode, through the real AgentLoop: the secondary runs the whole turn with tools,
-progress lines forced on, sees the history without [Declined] replies, and nothing of it is stored."""
+"""Reroute mode through the real AgentLoop: the secondary runs the whole declined turn with tools and progress
+lines, its work is stored flagged, the primary never sees it, the secondary does on its next pass."""
 import asyncio
 import os
 import sys
@@ -12,32 +12,39 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 from agent import AgentLoop  # noqa: E402
 from channels import InboundMessage  # noqa: E402
 from llm import LLMResponse, ToolCall  # noqa: E402
-from refusal import DECLINED_PREFIX, RefusalHandler  # noqa: E402
+from refusal import REROUTED_KEY, RefusalHandler  # noqa: E402
 
 TOOLS = [{"type": "function", "function": {"name": "draw", "description": "draw", "parameters": {}}}]
+NO = "Tego nie narysuję."
+
+
+def say(text):
+    return LLMResponse(content=text, finish_reason="stop")
+
+
+def step(line):
+    call = ToolCall(id="1", name="draw", arguments={})
+    return LLMResponse(content=line, finish_reason="tool_calls", tool_calls=[call])
 
 
 class FakeLLM:
-    def __init__(self, script):
-        self.script, self.seen = list(script), []
+    n_ctx = 65536
+
+    def __init__(self, script, delay=0.0, fail=None):
+        self.script, self.delay, self.fail, self.seen = list(script), delay, fail, []
 
     def set_schema_tools(self, tools):
         pass
 
+    async def fetch_context_window(self):
+        raise AssertionError("n_ctx is set")
+
     async def chat(self, messages, tools=None, response_model=None, max_tokens=None, enable_thinking=None):
+        if self.fail:
+            raise self.fail
         self.seen.append([dict(m) for m in messages])
+        await asyncio.sleep(self.delay)
         return self.script.pop(0)
-
-
-class FakeRegistry:
-    definitions = TOOLS
-
-    def __init__(self):
-        self.calls = []
-
-    async def execute(self, name, arguments, channel=None):
-        self.calls.append(name)
-        return "drawn"
 
 
 class FakeChannels:
@@ -54,73 +61,111 @@ class FakeChannels:
         pass
 
 
-def _agent(tmp_path, monkeypatch, primary, secondary):
+class FakeRegistry:
+    definitions = TOOLS
+
+    async def execute(self, name, arguments, channel=None):
+        return "drawn"
+
+
+def agent_with(tmp_path, monkeypatch, primary, secondary, idle_timeout_s=60.0):
     monkeypatch.chdir(tmp_path)
-    memory = SimpleNamespace(build_system_prompt=lambda: "SYSTEM", interim_mode="off",
+    prompts = []
+
+    def build_system_prompt(interim_mode=None):
+        prompts.append(interim_mode)
+        return "SYSTEM"
+    memory = SimpleNamespace(build_system_prompt=build_system_prompt, interim_mode="off",
                              extract_memories=lambda *a, **k: asyncio.sleep(0, []), flush_memories=None)
-    ctx = SimpleNamespace(update=lambda r: None, compact=lambda *a, **k: asyncio.sleep(0, []),
-                          needs_compaction=lambda *a, **k: False)
-    channels, registry = FakeChannels(), FakeRegistry()
-    refusal = RefusalHandler("reroute", SimpleNamespace(base_url="http://x", model="qwen"), "🔀 rerouting")
-
-    async def secondary_llm():
-        if isinstance(secondary, Exception):
-            raise secondary
-        return secondary
-    refusal.secondary_llm = secondary_llm
-    agent = AgentLoop(primary, registry, memory, ctx, channels, refusal)  # type: ignore[arg-type]
-    return agent, channels, registry
+    ctx = SimpleNamespace(update=lambda r: None, should_compact=lambda n: False)
+    channels = FakeChannels()
+    refusal = RefusalHandler("reroute", SimpleNamespace(base_url="http://x", model="qwen", enable_thinking=False,
+                                                        idle_timeout_s=idle_timeout_s))
+    refusal.secondary_llm = lambda: secondary
+    agent = AgentLoop(primary, FakeRegistry(), memory, ctx, channels, refusal)  # type: ignore[arg-type]
+    return agent, channels, prompts
 
 
-def _turn(agent):
-    msg = InboundMessage(channel="signal/x", text="narysuj to", timestamp=0)
-    asyncio.run(agent._process(msg, "INPUT CHANNEL: signal/x"))
-    return msg
+def turn(agent, text="narysuj to"):
+    asyncio.run(agent._process(InboundMessage(channel="signal/x", text=text, timestamp=0), "INPUT CHANNEL: signal/x"))
 
 
-def test_reroute_runs_whole_turn_with_tools_and_stores_only_the_primary(tmp_path, monkeypatch):
-    primary = FakeLLM([LLMResponse(content="Tego nie narysuję.", finish_reason="stop")])
-    secondary = FakeLLM([
-        LLMResponse(content="Rysuję…", finish_reason="tool_calls", tool_calls=[ToolCall(id="1", name="draw",
-                                                                                        arguments={})]),
-        LLMResponse(content="Narysowane.", finish_reason="stop"),
-    ])
-    agent, channels, registry = _agent(tmp_path, monkeypatch, primary, secondary)
-    _turn(agent)
-    texts = [t for t, _ in channels.sent]
-    assert texts[0] == DECLINED_PREFIX + "Tego nie narysuję."
-    assert ("🔀 rerouting", True) in channels.sent                  # forced progress line
-    assert ("Rysuję…", True) in channels.sent                       # interim on in the rerouted pass (mode off)
-    assert texts[-1] == "Narysowane." and registry.calls == ["draw"]  # tools used, to the end
-    # the secondary saw the turn's request but not the declined reply
-    first = secondary.seen[0]
-    assert any(m.get("content") == "narysuj to" for m in first)
-    assert not any(str(m.get("content", "")).startswith(DECLINED_PREFIX) for m in first)
-    # history: the primary's [Declined] reply only
+def contents(msgs):
+    return [str(m.get("content")) for m in msgs]
+
+
+def test_secondary_runs_the_whole_turn_with_tools_and_progress_lines(tmp_path, monkeypatch):
+    primary = FakeLLM([say(NO)])
+    secondary = FakeLLM([step("Rysuję…"), say("Narysowane.")])
+    agent, channels, prompts = agent_with(tmp_path, monkeypatch, primary, secondary)
+    turn(agent)
+    assert channels.sent == [("[🚫🔀] " + NO, False), ("Rysuję…", True), ("Narysowane.", False)]  # no notice
+    assert prompts == [None, "on"]                       # the secondary's prompt has progress lines on
+    assert "narysuj to" in contents(secondary.seen[0]) and "[🚫🔀] " + NO not in contents(secondary.seen[0])
     hist = agent._history("signal/x")
-    assert [m.get("content") for m in hist if m["role"] == "assistant"] == [DECLINED_PREFIX + "Tego nie narysuję."]
-    assert not any("Narysowane" in str(m.get("content")) for m in hist)
+    assert ("[🚫🔀] " + NO) in contents(hist)
+    flagged = [m for m in hist if m.get(REROUTED_KEY)]
+    assert contents(flagged)[-1] == "Narysowane." and {m["role"] for m in flagged} == {"assistant", "tool"}
+
+
+def test_primary_never_sees_the_secondarys_work_and_keeps_it_stored(tmp_path, monkeypatch):
+    primary = FakeLLM([say(NO), say("Proszę, kot.")])
+    secondary = FakeLLM([step("Rysuję…"), say("Narysowane.")])
+    agent, _, _ = agent_with(tmp_path, monkeypatch, primary, secondary)
+    turn(agent)
+    turn(agent, "a teraz kota")
+    seen = contents(primary.seen[-1])
+    assert "Narysowane." not in seen and "Rysuję…" not in seen and "drawn" not in seen
+    assert ("[🚫🔀] " + NO) in seen                                   # its own refusal it does see
+    reloaded = agent._restore_checkpoint("signal/x")                   # the normal turn kept the flagged work
+    assert "Narysowane." in contents(reloaded) and "Proszę, kot." in contents(reloaded)
+
+
+def test_secondary_sees_its_earlier_work_on_its_next_pass(tmp_path, monkeypatch):
+    primary = FakeLLM([say(NO), say("Tego też nie narysuję.")])
+    secondary = FakeLLM([say("Narysowane."), say("I to też.")])
+    agent, channels, _ = agent_with(tmp_path, monkeypatch, primary, secondary)
+    turn(agent)
+    turn(agent, "jeszcze raz")
+    seen = contents(secondary.seen[-1])
+    assert "Narysowane." in seen and not any(c.startswith("[🚫") for c in seen)
+    assert channels.sent[-1] == ("I to też.", False)
+
+
+def test_progress_lines_reset_the_idle_timeout(tmp_path, monkeypatch):
+    primary = FakeLLM([say(NO)])
+    # three steps of 0.15 s each: 0.45 s in all, but never 0.3 s without a progress line
+    secondary = FakeLLM([step("Krok 1"), step("Krok 2"), step("Krok 3"), say("Gotowe.")], delay=0.15)
+    agent, channels, _ = agent_with(tmp_path, monkeypatch, primary, secondary, idle_timeout_s=0.3)
+    turn(agent)
+    assert channels.sent[-1] == ("Gotowe.", False)
+
+
+def test_silent_secondary_is_given_up_with_a_notice(tmp_path, monkeypatch):
+    primary = FakeLLM([say(NO)])
+    secondary = FakeLLM([say("za późno")], delay=1.0)
+    agent, channels, _ = agent_with(tmp_path, monkeypatch, primary, secondary, idle_timeout_s=0.2)
+    turn(agent)
+    assert "in time" in channels.sent[-1][0] and "za późno" not in contents(agent._history("signal/x"))
 
 
 def test_unreachable_secondary_is_a_notice(tmp_path, monkeypatch):
-    primary = FakeLLM([LLMResponse(content="Tego nie narysuję.", finish_reason="stop")])
-    agent, channels, _ = _agent(tmp_path, monkeypatch, primary, ConnectionError("refused"))
-    _turn(agent)
-    assert channels.sent[1] == ("🔀 rerouting", True)
-    assert "unavailable" in channels.sent[2][0]
+    primary = FakeLLM([say(NO)])
+    agent, channels, _ = agent_with(tmp_path, monkeypatch, primary, FakeLLM([], fail=ConnectionError("refused")))
+    turn(agent)
+    assert channels.sent[0] == ("[🚫🔀] " + NO, False) and len(channels.sent) == 2
+    assert channels.sent[1][1] is False
 
 
 def test_not_declined_is_not_rerouted(tmp_path, monkeypatch):
-    primary = FakeLLM([LLMResponse(content="Proszę, kot.", finish_reason="stop")])
     secondary = FakeLLM([])
-    agent, channels, _ = _agent(tmp_path, monkeypatch, primary, secondary)
-    _turn(agent)
+    agent, channels, _ = agent_with(tmp_path, monkeypatch, FakeLLM([say("Proszę, kot.")]), secondary)
+    turn(agent)
     assert channels.sent == [("Proszę, kot.", False)] and secondary.seen == []
 
 
 def test_secondary_declining_again_is_only_flagged(tmp_path, monkeypatch):
-    primary = FakeLLM([LLMResponse(content="Tego nie narysuję.", finish_reason="stop")])
-    secondary = FakeLLM([LLMResponse(content="Ja też tego nie narysuję.", finish_reason="stop")])
-    agent, channels, _ = _agent(tmp_path, monkeypatch, primary, secondary)
-    _turn(agent)
-    assert channels.sent[-1][0] == DECLINED_PREFIX + "Ja też tego nie narysuję." and len(secondary.seen) == 1
+    secondary = FakeLLM([say("Ja też tego nie narysuję.")])
+    agent, channels, _ = agent_with(tmp_path, monkeypatch, FakeLLM([say(NO)]), secondary)
+    turn(agent)
+    assert channels.sent[-1][0] == "[🚫🔀] Ja też tego nie narysuję." and len(secondary.seen) == 1

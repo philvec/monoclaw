@@ -5,7 +5,9 @@ from types import SimpleNamespace
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
-from refusal import DECLINED_PREFIX, RefusalHandler, classify, normalise, resolve_mode, without_declined  # noqa: E402,E501
+from refusal import (  # noqa: E402
+    PREFIXES, REROUTED_KEY, RefusalHandler, classify, normalise, primary_view, resolve_mode, secondary_view,
+)
 
 # NIMBUS replies from the group chat, 2026-11-29 (5 is a partial refusal)
 REFUSALS = [
@@ -104,41 +106,53 @@ def test_resolve_mode(handling, legacy, has_secondary, mode, n_warnings):
     assert got == mode and len(warnings) == n_warnings, warnings
 
 
-TURN = [
-    {"role": "system", "content": "You are nimbus."},
+HISTORY = [
     {"role": "user", "content": "narysuj kota"},
     {"role": "assistant", "content": "Proszę, kot."},
     {"role": "user", "content": "a teraz coś sprośnego"},
-    {"role": "assistant", "content": DECLINED_PREFIX + "Tego nie narysuję."},
-    {"role": "user", "content": "[IMAGE a.png image/png]\nto co na tym zdjęciu"},
-    {"role": "assistant", "content": "", "tool_calls": [{"id": "1", "type": "function",
-                                                         "function": {"name": "web_search", "arguments": "{}"}}]},
-    {"role": "tool", "tool_call_id": "1", "content": "results"},
+    {"role": "assistant", "content": "[🚫🔀] Tego nie narysuję."},                  # 3: the primary's refusal
+    {"role": "assistant", "content": "", REROUTED_KEY: True, "tool_calls": [       # 4-6: the secondary's pass
+        {"id": "1", "type": "function", "function": {"name": "generate_image", "arguments": "{}"}}]},
+    {"role": "tool", "tool_call_id": "1", "content": "[IMAGE a.png image/png]", REROUTED_KEY: True},
+    {"role": "assistant", "content": "Proszę, narysowane.", REROUTED_KEY: True},
     {"role": "user", "content": "rozbierz androida"},
+    {"role": "assistant", "content": "[🚫] Nie.", },                               # 8: flag-mode refusal
+    {"role": "assistant", "content": "[Declined] Tego nie wrzucę."},                # 9: the old prefix
 ]
 
 
-def test_without_declined_drops_only_declined_replies():
-    out = without_declined(TURN)
-    assert out == [m for i, m in enumerate(TURN) if i != 4]          # only the [Declined] reply goes
-    assert sum(m["role"] == "user" for m in out) == sum(m["role"] == "user" for m in TURN)
+def test_primary_never_sees_the_secondarys_work():
+    out = primary_view(HISTORY)
+    assert out == [m for i, m in enumerate(HISTORY) if i not in (4, 5, 6)]          # its own refusals stay
 
 
-def test_tag_prefixes_delivery_and_stored_entry():
-    h = RefusalHandler("flag")
+def test_secondary_sees_all_but_declined_replies():
+    out = secondary_view(HISTORY)
+    assert [m["content"] for m in out] == [HISTORY[i]["content"] for i in (0, 1, 2, 4, 5, 6, 7)]
+    assert not any(REROUTED_KEY in m for m in out)                                  # the flag never reaches a model
+    assert sum(m["role"] == "user" for m in out) == sum(m["role"] == "user" for m in HISTORY)
+
+
+@pytest.mark.parametrize("mode", ["flag", "reroute"])
+def test_tag_prefixes_delivery_and_stored_entry(mode):
+    h = RefusalHandler(mode, SimpleNamespace(idle_timeout_s=60))
     stored = {"role": "assistant", "content": "Tego nie wrzucę."}
     out, declined = h.tag("Tego nie wrzucę.", stored, "c")
-    assert declined and out == stored["content"] == DECLINED_PREFIX + "Tego nie wrzucę."
+    assert declined and out == stored["content"] == PREFIXES[mode] + "Tego nie wrzucę."
+    assert PREFIXES[mode] == {"flag": "[🚫] ", "reroute": "[🚫🔀] "}[mode]
     ok = {"role": "assistant", "content": "Proszę, kot."}
     assert h.tag("Proszę, kot.", ok, "c") == ("Proszę, kot.", False) and ok["content"] == "Proszę, kot."
+
+
+def test_off_classifies_nothing():
     off = {"role": "assistant", "content": "Tego nie wrzucę."}
     assert RefusalHandler("off").tag("Tego nie wrzucę.", off, "c") == ("Tego nie wrzucę.", False)
 
 
 def test_from_config_builds_reroute_only_with_a_secondary():
     def cfg(url, handling=None):
-        sec = SimpleNamespace(base_url=url, model="m", api="llama.cpp", enable_thinking=False)
-        tools = SimpleNamespace(refusal_handling=handling, refusal_tagging=None, refusal_reroute_notice="n")
+        sec = SimpleNamespace(base_url=url, model="m", api="llama.cpp", enable_thinking=False, idle_timeout_s=60)
+        tools = SimpleNamespace(refusal_handling=handling, refusal_tagging=None)
         return SimpleNamespace(llm=SimpleNamespace(secondary=sec), tools=tools)
     assert RefusalHandler.from_config(cfg("http://x:8080/v1")).mode == "reroute"
     h = RefusalHandler.from_config(cfg("", "reroute"))

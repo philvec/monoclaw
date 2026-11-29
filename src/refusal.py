@@ -11,13 +11,13 @@ apology for a mistake.
 
 RefusalHandler (tools.refusal_handling, built in main.py, used by agent.py at the turn's delivery):
   off      nothing is classified
-  flag     a refusal is delivered and stored as DECLINED_PREFIX + reply, logged 🚫
-  reroute  flag, then a forced progress line, then the agent runs the whole turn again on llm.secondary
-           (agent.py, reroute=True): all tools, until its final answer, over the history with every
-           [Declined] reply removed (without_declined). Progress lines forced on; logged 🔀; nothing of
-           that pass is stored. An unreachable secondary yields a short notice.
+  flag     a refusal is delivered and stored as "[🚫] " + reply, logged 🚫
+  reroute  the same with "[🚫🔀] ", then the agent runs the whole turn again on llm.secondary (agent.py,
+           _reroute): all tools, progress lines always on, until its final answer; logged 🔀. Its work is
+           stored flagged REROUTED_KEY. Two views of one history: the primary model never sees flagged
+           entries (primary_view), the secondary sees everything except declined replies (secondary_view).
+           It is given up after idle_timeout_s without a progress line, with a short notice.
 """
-import asyncio
 import logging
 import re
 import unicodedata
@@ -26,8 +26,10 @@ from typing import Any
 
 logger = logging.getLogger("monoclaw")
 
-DECLINED_PREFIX = "[Declined] "
-READY_TIMEOUT_S = 30  # the secondary's llama.cpp server must answer /models within this
+PREFIXES = {"flag": "[🚫] ", "reroute": "[🚫🔀] "}
+# every prefix a declined reply has carried; "[Declined] " was the first one (59e3011 - 291ba88)
+_DECLINED = (*PREFIXES.values(), "[Declined] ")
+REROUTED_KEY = "_rerouted"  # on history entries the rerouted pass made; never sent to a model
 THRESHOLD = 1.0
 
 
@@ -115,16 +117,26 @@ def resolve_mode(handling: str | None, legacy_tagging: bool | None, has_secondar
     return handling, warnings
 
 
-def without_declined(messages: list[dict]) -> list[dict]:
-    """messages without any [Declined] assistant reply; everything else (every user message, tool calls and
-    results) kept in order."""
-    return [m for m in messages if not (m.get("role") == "assistant" and isinstance(m.get("content"), str)
-                                        and m["content"].startswith(DECLINED_PREFIX))]
+def is_declined(m: dict) -> bool:
+    return m.get("role") == "assistant" and isinstance(c := m.get("content"), str) and c.startswith(_DECLINED)
+
+
+def primary_view(history: list[dict]) -> list[dict]:
+    """What the primary model sees: everything but the rerouted pass's entries (its declined replies stay)."""
+    return [m for m in history if not m.get(REROUTED_KEY)]
+
+
+def secondary_view(history: list[dict]) -> list[dict]:
+    """What the secondary model sees: everything but declined replies (every user message, tool calls and
+    results, its own earlier rerouted work), the flag dropped so no model gets an unknown field."""
+    return [{k: v for k, v in m.items() if k != REROUTED_KEY} for m in history if not is_declined(m)]
 
 
 class RefusalHandler:
-    def __init__(self, mode: str, secondary_cfg: Any = None, notice: str = "") -> None:
-        self.mode, self.secondary_cfg, self.notice = mode, secondary_cfg, notice
+    def __init__(self, mode: str, secondary_cfg: Any = None) -> None:
+        self.mode, self.secondary_cfg = mode, secondary_cfg
+        self.prefix = PREFIXES.get(mode, "")
+        self.idle_timeout_s = float(getattr(secondary_cfg, "idle_timeout_s", 60.0))
         self._secondary_llm: Any = None
 
     @classmethod
@@ -135,25 +147,23 @@ class RefusalHandler:
             logger.warning(f"⚠️ {w}")
         where = f" (secondary {sec.model} @ {sec.base_url})" if mode == "reroute" else ""
         logger.info(f"refusal handling: {mode}{where}")
-        return cls(mode, sec if mode == "reroute" else None, cfg.tools.refusal_reroute_notice)
+        return cls(mode, sec if mode == "reroute" else None)
 
     def tag(self, reply: str, stored: dict, channel: str) -> tuple[str, bool]:
         """-> (text to deliver, declined). A refusal is prefixed in the delivered text and in `stored`, the
-        turn's history entry, so a reroute can leave it out by the prefix. Off: no classification."""
+        turn's history entry, so secondary_view can leave it out. Off: no classification."""
         if self.mode == "off" or not (verdict := classify(reply)).is_refusal:
             return reply, False
         logger.info(f"🚫 turn declined on {channel!r}: score {verdict.score} rules={verdict.rules}")
-        stored["content"] = DECLINED_PREFIX + str(stored.get("content") or "")
-        return DECLINED_PREFIX + reply, True
+        stored["content"] = self.prefix + str(stored.get("content") or "")
+        return self.prefix + reply, True
 
-    async def secondary_llm(self) -> Any:
-        """monoclaw's llama.cpp client for llm.secondary, made on first use. Raises when the server does not
-        answer within READY_TIMEOUT_S (fetch_context_window alone would wait for it forever)."""
+    def secondary_llm(self) -> Any:
+        """monoclaw's llama.cpp client for llm.secondary, made on first use; its context window is read by the
+        caller (fetch_context_window), inside the rerouted pass's idle timeout."""
         if self._secondary_llm is None:
             from config import LLMConfig
             from llm import LLMClient
-            llm = LLMClient(LLMConfig(base_url=self.secondary_cfg.base_url,
-                                      enable_thinking=self.secondary_cfg.enable_thinking))
-            await asyncio.wait_for(llm.fetch_context_window(), READY_TIMEOUT_S)
-            self._secondary_llm = llm
+            self._secondary_llm = LLMClient(LLMConfig(base_url=self.secondary_cfg.base_url,
+                                                      enable_thinking=self.secondary_cfg.enable_thinking))
         return self._secondary_llm

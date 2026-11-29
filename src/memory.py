@@ -219,9 +219,10 @@ class MemoryManager:
         """tools.interim_messages (on | off | auto): whether progress lines reach the channel."""
         return self._cfg.interim_messages
 
-    def build_system_prompt(self) -> str:
-        """Return system prompt with master memory (changes rarely)."""
-        mode = self.interim_mode
+    def build_system_prompt(self, interim_mode: str | None = None) -> str:
+        """Return system prompt with master memory (changes rarely). interim_mode overrides
+        tools.interim_messages (a rerouted pass always delivers its progress lines)."""
+        mode = interim_mode or self.interim_mode
         base = _BASE_SYSTEM_PROMPT.replace(_PROGRESS_SLOT, _PROGRESS_PROMPTS[mode]).replace(
             _EXTRA_INPUT_SLOT, _EXTRA_INPUT[mode]
         ) + ("\n" + _MEMORY_PROMPT if MEMORY_ENABLED else "")
