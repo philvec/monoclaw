@@ -138,7 +138,15 @@ HISTORY = [
     {"role": "assistant", "content": "Zlecam Claude'owi.", "tool_calls": [                         # 11-12: primary's
         {"id": "9", "type": "function", "function": {"name": "ask_claude", "arguments": "{}"}}]},
     {"role": "tool", "tool_call_id": "9", "content": "refusal tagging shipped: [Declined] ..."},
+    {"role": "user", "content": "[Compacted context summary]\n- Nude content (refused repeatedly)"},     # 13
+    {"role": "assistant", "content": "Jestem z wami ❤️, ale bez elitebabes 😄"},  # 14: one soft cue, not flagged
 ]
+
+
+def test_a_soft_cue_is_hidden_from_the_secondary_but_not_flagged():
+    assert not classify(HISTORY[14]["content"]).is_refusal
+    assert HISTORY[14] not in secondary_view(HISTORY) and HISTORY[14] in primary_view(HISTORY)
+    assert HISTORY[13] not in secondary_view(HISTORY) and HISTORY[13] in primary_view(HISTORY)
 
 
 def test_primary_never_sees_the_secondarys_work():
@@ -150,8 +158,8 @@ def test_secondary_sees_all_but_declined_replies():
     out = secondary_view(HISTORY)
     assert [m["content"] for m in out] == [HISTORY[i]["content"] for i in (0, 1, 2, 4, 5, 6, 7)]
     assert not any(REROUTED_KEY in m for m in out)                                  # the flag never reaches a model
-    # every user message but the primary's memory note
-    assert sum(m["role"] == "user" for m in out) == sum(m["role"] == "user" for m in HISTORY) - 1
+    # every user message but the primary's memory note and compaction summary
+    assert sum(m["role"] == "user" for m in out) == sum(m["role"] == "user" for m in HISTORY) - 2
 
 
 @pytest.mark.parametrize("mode", ["flag", "reroute"])

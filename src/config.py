@@ -133,7 +133,6 @@ class SecondaryLLMConfig(BaseModel):
     # included, through monoclaw's own LLMClient, so it must be a llama.cpp server (OpenAI API + llama.cpp extras).
     base_url: str = ""  # empty = no secondary
     model: str = "local"  # a label for the logs; llama.cpp serves the model it was started with
-    name: str = ""  # what the secondary is told it is called (REROUTE_NOTE); empty = "the second model"
     api: Literal["llama.cpp"] = "llama.cpp"
     enable_thinking: bool = False
     # the rerouted pass is given up after this long without a progress line (each one resets it); the first

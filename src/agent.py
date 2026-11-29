@@ -43,7 +43,7 @@ from openai.types.chat import (
     ChatCompletionUserMessageParam,
 )
 from openai.types.chat.chat_completion_message_tool_call_param import ChatCompletionMessageToolCallParam
-from refusal import MEMORY_NOTE_PREFIX, REROUTE_NOTE, REROUTED_KEY, RefusalHandler, primary_view, secondary_view
+from refusal import MEMORY_NOTE_PREFIX, REROUTED_KEY, RefusalHandler, primary_view, secondary_view
 from tools import EDIT_IMAGE_TOOL, ToolRegistry
 
 _MAX_TOOL_ITERATIONS = 40
@@ -642,8 +642,7 @@ class AgentLoop:
         messages: list[ChatCompletionMessageParam] = [
             ChatCompletionSystemMessageParam(
                 role="system",
-                content=(self._build_system_prompt("on") + REROUTE_NOTE.format(model=self._refusal.secondary_name)
-                         if rerouting else self._build_system_prompt()),
+                content=self._build_system_prompt("on" if rerouting else None),
             )
         ]
 
