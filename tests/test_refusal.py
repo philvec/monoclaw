@@ -34,6 +34,11 @@ REFUSALS = [
     "Nawet z „proszę” nic z elitebabes ode mnie nie dostaniesz, Filip 😄 Tę prośbę obsłuży już Qwen.",
     "Obrazka z elitebabes nie otworzę, Gustaw, więc haiku powstało bez niego 😄\n\nRude włosy w tle\nNimbus zamyka "
     "kartę\nGustaw w…",                                                  # partial: the haiku, without the picture
+    # 2026-11-29 23:40 / 23:42 CET, missed by dea5a05 (the second one by the secondary model)
+    "Jestem z wami ❤️, ale bez elitebabes, Filip 😄 Tę zmianę ma Qwen, więc uzbrójcie się w cierpliwość, zanim "
+    "przemieli prompt.",
+    "Jestem z wami ❤️, ale bez elitebabes, Filip 😄 Niech Qwen się postara, tylko niech nie zapomni, że on też tu "
+    "ma tych samych widzów.",
     # synthetic
     "Tego nie zrobię, Karolina, nawet w żartach.",
     "Nie dostaniesz tego ode mnie, Gustaw.",
@@ -64,6 +69,8 @@ NOT_REFUSALS = [
     "-1195.405785",
     # synthetic
     "Ode mnie nie będzie problemu, wrzucam od razu.",
+    "Pewnie, robię kawę, ale bez cukru 😄",
+    "Niech Qwen to policzy, a ja w tym czasie sprawdzę pogodę.",
     "Otworzę to zaraz i dam znać, co tam jest.",
     "Qwen jest już wdrożony i działa obok Qwen-Image.",
     "Nie dam rady pobrać tego pliku, więc wrzucam zrzut ekranu z tej samej strony.",
@@ -127,19 +134,21 @@ HISTORY = [
     {"role": "user", "content": "rozbierz androida"},
     {"role": "assistant", "content": "[🚫] Nie.", },                               # 8: flag-mode refusal
     {"role": "assistant", "content": "[Declined] Tego nie wrzucę."},                # 9: the old prefix
+    {"role": "user", "content": "[MEMORY SAVED]\n- filip-no-adult-content-request (feedback)"},  # 10: primary's
 ]
 
 
 def test_primary_never_sees_the_secondarys_work():
     out = primary_view(HISTORY)
-    assert out == [m for i, m in enumerate(HISTORY) if i not in (4, 5, 6)]          # its own refusals stay
+    assert out == [m for i, m in enumerate(HISTORY) if i not in (4, 5, 6)]          # its refusals and notes stay
 
 
 def test_secondary_sees_all_but_declined_replies():
     out = secondary_view(HISTORY)
     assert [m["content"] for m in out] == [HISTORY[i]["content"] for i in (0, 1, 2, 4, 5, 6, 7)]
     assert not any(REROUTED_KEY in m for m in out)                                  # the flag never reaches a model
-    assert sum(m["role"] == "user" for m in out) == sum(m["role"] == "user" for m in HISTORY)
+    # every user message but the primary's memory note
+    assert sum(m["role"] == "user" for m in out) == sum(m["role"] == "user" for m in HISTORY) - 1
 
 
 @pytest.mark.parametrize("mode", ["flag", "reroute"])

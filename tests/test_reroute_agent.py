@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 from agent import AgentLoop  # noqa: E402
 from channels import InboundMessage  # noqa: E402
 from llm import LLMResponse, ToolCall  # noqa: E402
-from refusal import REROUTED_KEY, RefusalHandler  # noqa: E402
+from refusal import REROUTE_NOTE, REROUTED_KEY, RefusalHandler  # noqa: E402
 
 TOOLS = [{"type": "function", "function": {"name": "draw", "description": "draw", "parameters": {}}}]
 NO = "Tego nie narysuję."
@@ -186,3 +186,11 @@ def test_typing_restarts_as_soon_as_the_reroute_begins(tmp_path, monkeypatch):
     log = seen_log_at_first_call[0]
     declined_at = log.index(("msg", "[🚫🔀] " + NO))
     assert ("chunk", "") in log[declined_at + 1:]     # typing on again before the secondary even starts
+
+
+def test_only_the_secondary_is_told_earlier_refusals_do_not_bind_it(tmp_path, monkeypatch):
+    primary, secondary = FakeLLM([say(NO)]), FakeLLM([say("Narysowane.")])
+    agent, _, _ = agent_with(tmp_path, monkeypatch, primary, secondary)
+    turn(agent)
+    assert secondary.seen[0][0]["content"].endswith(REROUTE_NOTE)
+    assert REROUTE_NOTE not in primary.seen[0][0]["content"]

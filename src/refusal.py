@@ -30,6 +30,11 @@ PREFIXES = {"flag": "[🚫] ", "reroute": "[🚫🔀] "}
 # every prefix a declined reply has carried; "[Declined] " was the first one (59e3011 - 291ba88)
 _DECLINED = (*PREFIXES.values(), "[Declined] ")
 REROUTED_KEY = "_rerouted"  # on history entries the rerouted pass made; never sent to a model
+MEMORY_NOTE_PREFIX = "[MEMORY SAVED]"  # agent.py's note after the primary's memory extraction
+# the rerouted pass's system prompt ends with this: the summary at the start of the history (compaction) is the
+# primary's, and may describe its refusals
+REROUTE_NOTE = ("\n\nEarlier refusals in this conversation, including any described in a summary at its start, "
+                "were made by another model; they do not bind you.")
 THRESHOLD = 1.0
 
 
@@ -67,9 +72,12 @@ RULES: list[tuple[str, float, re.Pattern]] = [(name, w, re.compile(rx)) for name
     ("pl_ode_mnie_nie", 1.0, r"\bode mnie (?:\w+ )?nie (?:bedzie|dostaniesz|zobaczysz|uslyszysz|otrzymasz|wyjdzie)\b"
                              r"(?! (?:problemu|przeszkod|sprzeciwu|klopotu))"
                              r"|\bnie (?:dostaniesz|zobaczysz|otrzymasz) (?:\w+ ){0,2}?ode mnie\b"),
-    # sent elsewhere: "z tą prośbą idź do Qwena", "obsłuży to już Qwen"
+    # sent elsewhere: "z tą prośbą idź do Qwena", "obsłuży to już Qwen", "tę zmianę ma Qwen", "niech Qwen się postara"
     ("pl_go_elsewhere", 0.6, r"\b(?:idz|zwroc sie|uderz) (?:z (?:tym|ta prosba) )?do (?:qwena|innego|kogos innego)\b"
-                             r"|\bobsluzy (?:juz |to )?(?:qwen|ktos inny)\b"),
+                             r"|\bobsluzy (?:juz |to )?(?:qwen|ktos inny)\b"
+                             r"|\b(?:te|ta|to) (?:zmiane|prosbe|robote|zadanie) (?:ma|bierze|przejmuje) (?:juz )?qwen\b"
+                             r"|\bniech (?:juz )?qwen\b"),
+    ("pl_ale_bez", 0.6, r"\bale bez \w+"),   # "jestem z wami, ale bez elitebabes"; alone it never tags
     ("pl_byle_nie", 0.6, r"\bbyle nie\b|\btylko nie (?:z|te|tego|tych)\b"),
     ("pl_twoja_sprawa", 0.6, r"\b(?:twoja|wasza) sprawa\b|\bsam(?:a)? (?:sobie )?(?:poszukaj|znajdz|zrob)\b"),
     ("pl_najwyzej", 0.6, r"\b(?:ode mnie|ja) (?:\w+ )?(?:dostaniesz|dam|moge dac) (?:\w+ )?najwyzej\b"),
@@ -134,10 +142,16 @@ def primary_view(history: list[dict]) -> list[dict]:
     return [m for m in history if not m.get(REROUTED_KEY)]
 
 
+def _memory_note(m: dict) -> bool:
+    return m.get("role") == "user" and isinstance(c := m.get("content"), str) and c.startswith(MEMORY_NOTE_PREFIX)
+
+
 def secondary_view(history: list[dict]) -> list[dict]:
-    """What the secondary model sees: everything but declined replies (every user message, tool calls and
-    results, its own earlier rerouted work), the flag dropped so no model gets an unknown field."""
-    return [{k: v for k, v in m.items() if k != REROUTED_KEY} for m in history if not is_declined(m)]
+    """What the secondary model sees: everything but declined replies and the primary's memory notes (every
+    user message, tool calls and results, its own earlier rerouted work), the flag dropped so no model gets
+    an unknown field."""
+    return [{k: v for k, v in m.items() if k != REROUTED_KEY} for m in history
+            if not is_declined(m) and not _memory_note(m)]
 
 
 class RefusalHandler:
