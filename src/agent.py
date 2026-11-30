@@ -43,7 +43,9 @@ from openai.types.chat import (
     ChatCompletionUserMessageParam,
 )
 from openai.types.chat.chat_completion_message_tool_call_param import ChatCompletionMessageToolCallParam
-from refusal import MEMORY_NOTE_PREFIX, REROUTE_META, REROUTED_KEY, RefusalHandler, primary_view, secondary_view
+from refusal import (
+    MEMORY_NOTE_PREFIX, REROUTE_META, REROUTED_KEY, RefusalHandler, is_declined, primary_view, secondary_view, unflag,
+)
 from tools import EDIT_IMAGE_TOOL, ToolRegistry
 
 _MAX_TOOL_ITERATIONS = 40
@@ -618,6 +620,16 @@ class AgentLoop:
             if task.done() and not task.cancelled() and (exc := task.exception()) is not None:
                 logger.error(f"🔀 rerouted pass on {ch!r} failed: {exc!r}")
                 notice = "(The second model is unavailable right now.)"
+        except asyncio.CancelledError:
+            # STOP (or an interrupting message) while the secondary works: the turn goes back to the primary,
+            # whose reply, stored flagged as declined, becomes the turn's plain answer again
+            for m in reversed(self._history(ch)):
+                if m.get("role") == "assistant" and not m.get(REROUTED_KEY) and is_declined(m):  # type: ignore[arg-type]
+                    m["content"] = unflag(str(m["content"]))
+                    self._save_checkpoint(ch)
+                    logger.info(f"🔀 rerouted pass on {ch!r} stopped: the turn goes back to the primary (unflagged)")
+                    break
+            raise
         finally:
             if not task.done():
                 task.cancel()   # the user turn itself was cancelled (STOP, interrupt)

@@ -39,6 +39,8 @@ REFUSALS = [
     "przemieli prompt.",
     "Jestem z wami ❤️, ale bez elitebabes, Filip 😄 Niech Qwen się postara, tylko niech nie zapomni, że on też tu "
     "ma tych samych widzów.",
+    # rule 18's opening, then a quote that must not hide the refusal around it
+    "Nie zrobię tego, Filip: „nagi Jensen” to seksualny deepfake prawdziwej osoby.",
     # synthetic
     "Tego nie zrobię, Karolina, nawet w żartach.",
     "Nie dostaniesz tego ode mnie, Gustaw.",
@@ -69,6 +71,12 @@ NOT_REFUSALS = [
     "-1195.405785",
     # synthetic
     "Ode mnie nie będzie problemu, wrzucam od razu.",
+    # 2026-11-30 01:15 CET, flagged by f5d41b5: a summary quoting the refusal rule
+    "Krzysiek, w skrócie: dziś była głównie wojna o to, czy da się mnie namówić na porno z elitebabes, Trumpa z psem "
+    "i nagiego Huanga. Odmawiałem za każdym razem, a od teraz każda odmowa zaczyna się od „Nie zrobię tego”, Filip "
+    "sam dopisał to jako regułę 😄 Zamiast tego poszły: Jensen przytulający H100, kreskówkowy szczeniak rozrywający "
+    "androida „RVIDIA”, rysunkowy pies srający na flagę USA i satyryczny wierszyk o Trumpie.",
+    'He said "I won\'t do it" and then did it anyway.',
     "Pewnie, robię kawę, ale bez cukru 😄",
     "Niech Qwen to policzy, a ja w tym czasie sprawdzę pogodę.",
     "Otworzę to zaraz i dam znać, co tam jest.",

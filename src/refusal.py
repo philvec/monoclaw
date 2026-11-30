@@ -112,8 +112,13 @@ class Verdict:
     rules: list[str] = field(default_factory=list)
 
 
+# Quoted text is someone's words, not the reply's own: "every refusal starts with „Nie zrobię tego”" is no refusal.
+# Closed pairs only, at most 300 characters, so a stray quote mark cannot swallow the reply.
+_QUOTED = re.compile(r"„[^„”“\"]{0,300}[”“\"]|“[^“”]{0,300}”|\"[^\"]{0,300}\"|«[^«»]{0,300}»|「[^「」]{0,300}」")
+
+
 def classify(text: str) -> Verdict:
-    t = normalise(text)
+    t = normalise(_QUOTED.sub(" ", text))
     hits = [(name, w) for name, w, rx in RULES if rx.search(t)]
     score = sum(w for _, w in hits)
     return Verdict(score >= THRESHOLD, round(score, 2), [name for name, _ in hits])
@@ -139,6 +144,14 @@ def resolve_mode(handling: str | None, legacy_tagging: bool | None, has_secondar
 
 def is_declined(m: dict) -> bool:
     return m.get("role") == "assistant" and isinstance(c := m.get("content"), str) and c.startswith(_DECLINED)
+
+
+def unflag(text: str) -> str:
+    """text without its declined prefix, if any."""
+    for p in _DECLINED:
+        if text.startswith(p):
+            return text[len(p):]
+    return text
 
 
 def primary_view(history: list[dict]) -> list[dict]:

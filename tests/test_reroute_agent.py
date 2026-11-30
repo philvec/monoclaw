@@ -211,3 +211,23 @@ def test_primary_only_rules_go_to_the_primary_only(tmp_path, monkeypatch):
     agent, _, prompts = agent_with(tmp_path, monkeypatch, primary, secondary)
     turn(agent)
     assert prompts == [(None, True), ("on", False)]
+
+
+def test_stop_during_the_reroute_hands_the_turn_back_to_the_primary(tmp_path, monkeypatch):
+    primary = FakeLLM([say(NO)])
+    secondary = FakeLLM([say("za późno")], delay=5.0)
+    agent, channels, _ = agent_with(tmp_path, monkeypatch, primary, secondary)
+
+    async def run_and_stop():
+        t = asyncio.create_task(agent._process(InboundMessage(channel="signal/x", text="narysuj to", timestamp=0),
+                                               "INPUT CHANNEL: signal/x"))
+        await asyncio.sleep(0.3)               # the secondary is working
+        t.cancel()                             # STOP: channels.py cancels the turn
+        try:
+            await t
+        except asyncio.CancelledError:
+            pass
+    asyncio.run(run_and_stop())
+    hist = contents(agent._restore_checkpoint("signal/x"))
+    assert NO in hist and ("[🚫🔀] " + NO) not in hist      # the primary's reply is the turn's plain answer again
+    assert "za późno" not in hist and channels.sent[-1] == ("[🚫🔀] " + NO, False)   # nothing more was sent
