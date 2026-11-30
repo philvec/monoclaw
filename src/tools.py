@@ -11,7 +11,10 @@ from typing import Any, Generic, Literal, TypeVar
 from pydantic import BaseModel, Field, ValidationError
 
 from channels import WebSocketChannelManager
-from config import Config, IMAGE_MIME_EXT, IMAGES_DIR, logger, MEMORY_ENABLED, sniff_image_mime, to_decodable_image
+from config import (
+    Config, IMAGE_MIME_EXT, IMAGES_DIR, logger, MEMORY_ENABLED, OUTBOUND_IMAGES_MAX_TOTAL_BYTES, sniff_image_mime,
+    to_decodable_image,
+)
 from llm import LLMClient
 from mcp_client import note_mcp_result
 from memory_store import MemoryStore
@@ -26,6 +29,9 @@ P = TypeVar("P", bound=BaseModel)
 # The channel whose turn the running tool call belongs to (None outside a turn): for tools that must say on
 # whose behalf they act. Set by the registry, so a model cannot claim another channel.
 CURRENT_CHANNEL: ContextVar[str | None] = ContextVar("current_channel", default=None)
+# The pictures and sounds the running turn has made so far, as outbound attachments (agent.py fills it), for
+# send_message(attach_media=true): a scheduled or voice turn's media reaches no chat on its own.
+TURN_MEDIA: ContextVar[list[dict] | None] = ContextVar("turn_media", default=None)
 
 
 class Tool(ABC, Generic[P]):
@@ -569,7 +575,9 @@ class DeferTurnTool(Tool["DeferTurnTool.Params"]):
 
 class SendMessageTool(Tool["SendMessageTool.Params"]):
     """Message a DIFFERENT channel than the one you are replying to (e.g. cc someone else). Your
-    reply to the current channel needs no tool — it is delivered automatically."""
+    reply to the current channel needs no tool — it is delivered automatically. With attach_media, the
+    pictures and sounds you made this turn go along: the way to deliver them from a scheduled job (which has
+    no chat) or a voice call (which cannot show them) to someone's chat."""
 
     def __init__(self, cfg: Config, channel_manager: WebSocketChannelManager) -> None:
         super().__init__(cfg)
@@ -580,13 +588,19 @@ class SendMessageTool(Tool["SendMessageTool.Params"]):
             description="Target channel name (must be currently connected). Should differ from INPUT CHANNEL."
         )
         text: str = Field(description="Exact message text the recipient will see")
+        attach_media: bool = Field(False, description="also send every picture and sound you made this turn")
 
     async def execute(self, params: Params) -> str:  # type: ignore[override]
+        media = list(TURN_MEDIA.get() or []) if params.attach_media else []
+        if params.attach_media and not media:
+            return "error: you have made no picture or sound this turn, so there is nothing to attach"
+        while media and sum(len(m["data"]) * 3 // 4 for m in media) > OUTBOUND_IMAGES_MAX_TOTAL_BYTES:
+            media.pop(0)   # over the size cap the oldest go first
         try:
-            await self._channel_manager.send_full_msg(params.channel, params.text)
+            await self._channel_manager.send_full_msg(params.channel, params.text, media or None)
         except Exception as exc:
             return f"error: {exc}"
-        return f"sent to {params.channel}"
+        return f"sent to {params.channel}" + (f" with {len(media)} attachment(s)" if media else "")
 
 
 class ListChannelsTool(Tool["ListChannelsTool.Params"]):

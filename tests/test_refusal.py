@@ -203,3 +203,26 @@ def test_primary_only_file_reaches_only_the_primary(tmp_path):
     assert m.build_system_prompt().endswith("MASTER RULES\n\n---\n\n18. Nie zrobię tego")
     secondary = m.build_system_prompt("on", primary=False)
     assert "MASTER RULES" in secondary and "Nie zrobię tego" not in secondary
+
+
+# ── send_message(attach_media) ──
+
+def test_send_message_attaches_the_turns_media_only_when_asked():
+    import asyncio
+    from tools import TURN_MEDIA, SendMessageTool
+    sent = []
+
+    class Channels:
+        async def send_full_msg(self, channel, text, images=None, interim=False):
+            sent.append((channel, text, images))
+
+    tool = SendMessageTool.__new__(SendMessageTool)
+    tool._channel_manager = Channels()
+    pic = {"mime": "image/png", "data": "aGVsbG8=", "name": "a.png"}
+
+    async def run(attach, media):
+        TURN_MEDIA.set(media)
+        return await tool.execute(SendMessageTool.Params(channel="signal/f", text="hi", attach_media=attach))
+    assert asyncio.run(run(True, [pic])) == "sent to signal/f with 1 attachment(s)" and sent[-1][2] == [pic]
+    assert asyncio.run(run(False, [pic])) == "sent to signal/f" and sent[-1][2] is None
+    assert asyncio.run(run(True, [])).startswith("error: you have made no picture")

@@ -46,10 +46,13 @@ from openai.types.chat.chat_completion_message_tool_call_param import ChatComple
 from refusal import (
     MEMORY_NOTE_PREFIX, REROUTE_META, REROUTED_KEY, RefusalHandler, is_declined, primary_view, secondary_view, unflag,
 )
-from tools import EDIT_IMAGE_TOOL, ToolRegistry
+from tools import EDIT_IMAGE_TOOL, TURN_MEDIA, ToolRegistry
 
 _MAX_TOOL_ITERATIONS = 40
 _REPEATED_CALL_LIMIT = 1  # identical (name, args) executions per turn before the call is refused
+# a picture or sound made in a scheduled job reaches no chat on its own: the tool result says how to send it
+_CRON_MEDIA_NOTE = ("(not sent yet: a scheduled job has no chat. Deliver it with send_message(channel=..., text=..., "
+                    "attach_media=true))")
 _MAX_EXTRACT_CANCELS = 8  # force extraction after this many consecutive deferrals
 _HISTORY_DIR = Path("./data/history")  # one <quoted channel>.jsonl per channel, created on its first message
 
@@ -694,6 +697,8 @@ class AgentLoop:
             self._append_to_checkpoint(msg.channel, user_msg)
             self._running[msg.channel] = (messages, len(messages))
         reroute_wanted = False
+        media: list[dict] = []  # this pass's pictures and sounds as attachments, for send_message(attach_media)
+        TURN_MEDIA.set(media)
         if rerouting:
             # right before the turn's request (its newest user message); never stored: only what follows
             # context_len is, and of that only assistant and tool messages
@@ -867,8 +872,10 @@ class AgentLoop:
                         )
                     else:
                         result = await self._tool_registry.execute(tc.name, tc.arguments, msg.channel)
-                        if tc.name == "send_message" and result == f"sent to {tc.arguments.get('channel')}":
-                            self._record_sent(tc.arguments["channel"], tc.arguments["text"])
+                        if tc.name == "send_message" and result.startswith(f"sent to {tc.arguments.get('channel')}"):
+                            note = result.partition(" with ")[2]  # "N attachment(s)", when media went along
+                            sent_text = tc.arguments["text"] + (f" [+{note}]" if note else "")
+                            self._record_sent(tc.arguments["channel"], sent_text)
                     if _IMAGE_MARKER.match(marker := result.split("\n", 1)[0]):
                         # A tool that returns a picture returns it to the USER — there is no
                         # attachments field any more. Sending it here, on its own, is also the only
@@ -878,17 +885,24 @@ class AgentLoop:
                         else:
                             reel.append(marker)
                         del reel[:-MAX_REEL_IMAGES]  # older ones stay sent, just not in context
+                        if _deliverable(marker):
+                            if is_edit and media:
+                                media[-1:] = _load_attachments([marker])
+                            else:
+                                media.extend(_load_attachments([marker]))
                         if not _deliverable(marker):
                             logger.warning(f"picture cannot be sent, context only: {marker}")
                             result += "\n(this picture could not be sent to the user)"
-                        elif msg.channel != CRON_CHANNEL:
+                        elif msg.channel == CRON_CHANNEL:
+                            result += f"\n{_CRON_MEDIA_NOTE}"
+                        else:
                             logger.info(f"🖼️ delivering picture to {msg.channel!r}: {marker}")
                             try:
                                 await self._channel_manager.send_full_msg(msg.channel, "", _load_attachments([marker]))
                             except Exception as exc:
                                 logger.warning(f"picture delivery to {msg.channel!r} skipped: {exc}")
                     elif am := _AUDIO_MARKER.match(result.split("\n", 1)[0]):
-                        result = await self._deliver_sound(msg.channel, am, result.partition("\n")[2])
+                        result = await self._deliver_sound(msg.channel, am, result.partition("\n")[2], media)
                     messages.append(ChatCompletionToolMessageParam(role="tool", tool_call_id=tc.id, content=result))
                 continue
 
@@ -1148,21 +1162,26 @@ class AgentLoop:
                 self._pending_extract[ch] = asyncio.create_task(self._run_extract_memories(ch), name="extract")
         return reroute_wanted
 
-    async def _deliver_sound(self, channel: str, marker: re.Match, rest: str) -> str:
+    async def _deliver_sound(self, channel: str, marker: re.Match, rest: str, media: list[dict]) -> str:
         """A tool's sound goes to the user the moment it is made, like a picture: an attachment the client
         renders if it can (signal-bridge attaches the file, a voice front end plays it). The model cannot
-        hear it and a filename is transport, so the tool result it reads says only whether it was sent."""
+        hear it and a filename is transport, so the tool result it reads says only whether it was sent.
+        It also joins the turn's media, for send_message(attach_media)."""
         path = IMAGES_DIR / Path(marker.group(1)).name   # basename only, as for pictures
         sent = False
-        if channel != CRON_CHANNEL and path.is_file() and path.stat().st_size <= OUTBOUND_IMAGES_MAX_TOTAL_BYTES:
-            attachment = {"mime": marker.group(2), "data": base64.b64encode(path.read_bytes()).decode("ascii"),
-                          "name": path.name}
-            logger.info(f"🔊 delivering sound to {channel!r}: {path.name}")
-            try:
-                await self._channel_manager.send_full_msg(channel, "", [attachment])
-                sent = True
-            except Exception as exc:
-                logger.warning(f"sound delivery to {channel!r} skipped: {exc}")
+        if not (path.is_file() and path.stat().st_size <= OUTBOUND_IMAGES_MAX_TOTAL_BYTES):
+            return f"{rest.strip()}\n(this sound could not be sent to the user)".strip()
+        attachment = {"mime": marker.group(2), "data": base64.b64encode(path.read_bytes()).decode("ascii"),
+                      "name": path.name}
+        media.append(attachment)
+        if channel == CRON_CHANNEL:
+            return f"{rest.strip()}\n{_CRON_MEDIA_NOTE}".strip()
+        logger.info(f"🔊 delivering sound to {channel!r}: {path.name}")
+        try:
+            await self._channel_manager.send_full_msg(channel, "", [attachment])
+            sent = True
+        except Exception as exc:
+            logger.warning(f"sound delivery to {channel!r} skipped: {exc}")
         note = "(the sound was sent to the user)" if sent else "(this sound could not be sent to the user)"
         return f"{rest.strip()}\n{note}".strip()
 

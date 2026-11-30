@@ -49,11 +49,12 @@ class FakeLLM:
 
 class FakeChannels:
     def __init__(self):
-        self.sent, self.log = [], []
+        self.sent, self.log, self.media_sends = [], [], []
 
     async def send_full_msg(self, channel, text, images=None, interim=False):
         self.sent.append((text, interim))
         self.log.append(("msg", text))
+        self.media_sends.append((channel, text, len(images or [])))
 
     async def send_chunk(self, channel, text, images=None):
         self.log.append(("chunk", text))
@@ -231,3 +232,38 @@ def test_stop_during_the_reroute_hands_the_turn_back_to_the_primary(tmp_path, mo
     hist = contents(agent._restore_checkpoint("signal/x"))
     assert NO in hist and ("[🚫🔀] " + NO) not in hist      # the primary's reply is the turn's plain answer again
     assert "za późno" not in hist and channels.sent[-1] == ("[🚫🔀] " + NO, False)   # nothing more was sent
+
+
+# ── media from turns with no chat of their own (cron, voice) ──
+
+class MediaRegistry(FakeRegistry):
+    """draw makes a picture; send_message is the real tool's media logic, recorded."""
+
+    def __init__(self, channels):
+        self.channels = channels
+
+    async def execute(self, name, arguments, channel=None):
+        if name == "draw":
+            return "[IMAGE a.png image/png]\nDrew it."
+        from tools import SendMessageTool
+        tool = SendMessageTool.__new__(SendMessageTool)
+        tool._channel_manager = self.channels
+        return await tool.execute(SendMessageTool.Params(**arguments))
+
+
+def test_cron_picture_goes_out_only_through_send_message_with_attach_media(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "data" / "images").mkdir(parents=True)
+    (tmp_path / "data" / "images" / "a.png").write_bytes(b"\x89PNG fake")
+    send = ToolCall(id="2", name="send_message",
+                    arguments={"channel": "signal/filip", "text": "Dzienny obrazek", "attach_media": True})
+    primary = FakeLLM([step("Rysuję…"), LLMResponse(content="", finish_reason="tool_calls", tool_calls=[send]),
+                       say("Wysłane.")])
+    agent, channels, _ = agent_with(tmp_path, monkeypatch, primary, FakeLLM([]))
+    agent._tool_registry = MediaRegistry(channels)
+    asyncio.run(agent._process(InboundMessage(channel="cron", text="daily picture", timestamp=0), None))
+    tool_results = [m["content"] for m in primary.seen[1] if m["role"] == "tool"]
+    assert "attach_media" in str(tool_results[-1])                # the cron picture's result says how to send it
+    sends = [e for e in channels.media_sends if e[0] == "signal/filip"]
+    assert sends == [("signal/filip", "Dzienny obrazek", 1)]      # text plus the picture, to the target chat
+    assert not any(c == "cron" for c, _, _ in channels.media_sends)
