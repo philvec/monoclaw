@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import importlib.util
 import json
 import mimetypes
@@ -12,8 +13,8 @@ from pydantic import BaseModel, Field, ValidationError
 
 from channels import WebSocketChannelManager
 from config import (
-    Config, IMAGE_MIME_EXT, IMAGES_DIR, logger, MEMORY_ENABLED, OUTBOUND_IMAGES_MAX_TOTAL_BYTES, sniff_image_mime,
-    to_decodable_image,
+    Config, CRON_CHANNEL, IMAGE_MIME_EXT, IMAGES_DIR, logger, MEMORY_ENABLED, OUTBOUND_IMAGES_MAX_TOTAL_BYTES,
+    sniff_image_mime, to_decodable_image,
 )
 from llm import LLMClient
 from mcp_client import note_mcp_result
@@ -126,6 +127,7 @@ class ToolRegistry:
             RunCommandTool(cfg),
             ScheduleTool(cfg, cron),
             SendMessageTool(cfg, channel_manager),
+            SendFilesTool(cfg, channel_manager),
             ListChannelsTool(cfg, channel_manager),
             DeferTurnTool(cfg, cron),
             # master_memory is NOT part of MEMORY_ENABLED: MASTER.md rule 5 requires writing to it,
@@ -197,7 +199,8 @@ class ToolRegistry:
                 return (
                     f"error: {channel!r} is the channel you are already replying to. Your reply "
                     "reaches it through the `message` field of your answer, which is delivered automatically "
-                    "— you do not need a tool for it. send_message only reaches a DIFFERENT channel."
+                    "— you do not need a tool for it. send_message only reaches a DIFFERENT channel. "
+                    "Files for this chat go with send_files."
                 )
         if name in self._tools:
             tool = self._tools[name]
@@ -573,11 +576,61 @@ class DeferTurnTool(Tool["DeferTurnTool.Params"]):
         return f"deferred turn scheduled (job {job.id[:8]})"
 
 
+def _workspace_files(paths: list[str]) -> list[dict] | str:
+    """Workspace files → outbound attachments under their own names, or an error string."""
+    out: list[dict] = []
+    total = 0
+    for rel in paths:
+        try:
+            target = _safe_path(rel)
+        except ValueError as exc:
+            return f"error: {exc}"
+        if not target.is_file():
+            return f"error: {rel!r} is not a file in the workspace"
+        data = target.read_bytes()
+        total += len(data)
+        if total > OUTBOUND_IMAGES_MAX_TOTAL_BYTES:
+            return f"error: the files exceed {OUTBOUND_IMAGES_MAX_TOTAL_BYTES // 1_000_000} MB together"
+        out.append({
+            "mime": mimetypes.guess_type(target.name)[0] or "application/octet-stream",
+            "data": base64.b64encode(data).decode("ascii"),
+            "name": target.name,
+        })
+    return out
+
+
+class SendFilesTool(Tool["SendFilesTool.Params"]):
+    """Send workspace files of any type (PDF, document, spreadsheet, archive…) to the user you are replying
+    to, now, as attachments. Your reply text still goes out as usual. For another chat, or from a scheduled
+    job, use send_message with attach_files."""
+
+    def __init__(self, cfg: Config, channel_manager: WebSocketChannelManager) -> None:
+        super().__init__(cfg)
+        self._channel_manager = channel_manager
+
+    class Params(BaseModel):
+        paths: list[str] = Field(description="File paths relative to the workspace")
+
+    async def execute(self, params: Params) -> str:  # type: ignore[override]
+        channel = CURRENT_CHANNEL.get()
+        if not channel or channel == CRON_CHANNEL:
+            return "error: a scheduled job has no chat to send to; use send_message with attach_files"
+        files = _workspace_files(params.paths)
+        if isinstance(files, str):
+            return files
+        try:
+            await self._channel_manager.send_full_msg(channel, "", files)
+        except Exception as exc:
+            return f"error: {exc}"
+        logger.info(f"📎 sent {len(files)} file(s) to {channel!r}: {', '.join(f['name'] for f in files)}")
+        return f"sent {len(files)} file(s) to the user"
+
+
 class SendMessageTool(Tool["SendMessageTool.Params"]):
     """Message a DIFFERENT channel than the one you are replying to (e.g. cc someone else). Your
     reply to the current channel needs no tool — it is delivered automatically. With attach_media, the
     pictures and sounds you made this turn go along: the way to deliver them from a scheduled job (which has
-    no chat) or a voice call (which cannot show them) to someone's chat."""
+    no chat) or a voice call (which cannot show them) to someone's chat. attach_files sends workspace files."""
 
     def __init__(self, cfg: Config, channel_manager: WebSocketChannelManager) -> None:
         super().__init__(cfg)
@@ -589,13 +642,19 @@ class SendMessageTool(Tool["SendMessageTool.Params"]):
         )
         text: str = Field(description="Exact message text the recipient will see")
         attach_media: bool = Field(False, description="also send every picture and sound you made this turn")
+        attach_files: list[str] = Field(default_factory=list, description="workspace file paths to attach")
 
     async def execute(self, params: Params) -> str:  # type: ignore[override]
         media = list(TURN_MEDIA.get() or []) if params.attach_media else []
         if params.attach_media and not media:
             return "error: you have made no picture or sound this turn, so there is nothing to attach"
-        while media and sum(len(m["data"]) * 3 // 4 for m in media) > OUTBOUND_IMAGES_MAX_TOTAL_BYTES:
-            media.pop(0)   # over the size cap the oldest go first
+        files = _workspace_files(params.attach_files)
+        if isinstance(files, str):
+            return files
+        files_bytes = sum(len(f["data"]) * 3 // 4 for f in files)
+        while media and files_bytes + sum(len(m["data"]) * 3 // 4 for m in media) > OUTBOUND_IMAGES_MAX_TOTAL_BYTES:
+            media.pop(0)   # over the size cap the oldest go first; the files were asked for by name
+        media += files
         try:
             await self._channel_manager.send_full_msg(params.channel, params.text, media or None)
         except Exception as exc:

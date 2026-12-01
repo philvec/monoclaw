@@ -101,7 +101,7 @@ _PROGRESS_PROMPTS: dict[str, str] = {
     ),
     "off": (
         'Progress lines — NOT delivered:\nNothing you write alongside tool calls reaches the user; '
-        'they see only your final `message` (plus any pictures or sounds a tool sends). Leave '
+        'they see only your final `message` (plus any pictures, sounds or files a tool sends). Leave '
         '`content` empty when you call tools and do not narrate your steps — put everything the user '
         'needs into the final answer.'
     ),
