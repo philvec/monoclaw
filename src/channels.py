@@ -10,7 +10,7 @@ from typing import Any
 import websockets
 from pydantic import BaseModel, ValidationError
 
-from config import CRON_CHANNEL, WS_HOST, WS_MAX_FRAME_BYTES, WS_PORT, logger
+from config import CRON_CHANNEL, WS_HOST, WS_MAX_FRAME_BYTES, WS_PORT, log_clip, logger
 
 HANDSHAKE_OPTIONS = {"classifier": True, "quick_session": False, "probe": False}  # the defaults (see the protocol below)
 _STOP_WORD = re.compile(r"^\s*STOP(?:\s+|$)")  # a message's first word: "interrupt": true, then stripped
@@ -207,7 +207,7 @@ class WebSocketChannelManager:
                     continue
                 # never log msg.images — base64 payloads would flood the log
                 img_note = f" +{len(msg.images)} image(s)" if msg.images else ""
-                logger.info(f"📨 message from {name!r}: {text[:60]!r}{img_note}")
+                logger.info(f"📨 message from {name!r}: {log_clip(text)!r}{img_note}")
                 if interrupt:
                     self._cancel(name, "interrupted by a newer message")
                     if not msg.text and not msg.images:

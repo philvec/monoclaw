@@ -8,7 +8,7 @@ from openai import AsyncOpenAI
 from openai.types.chat import ChatCompletionMessageParam
 from pydantic import BaseModel
 
-from config import LLMConfig, logger
+from config import LLMConfig, log_clip, logger
 
 
 def _parse_args(raw: str | None) -> dict:
@@ -187,7 +187,9 @@ class LLMClient:
                 except Exception as exc:
                     logger.warning(f"structured output parse failed: {exc}")
             if parsed is None:
-                logger.warning(f"parse produced None: finish={result.finish_reason!r} content={result.content[:300]!r}")
+                logger.warning(
+                    f"parse produced None: finish={result.finish_reason!r} content={log_clip(result.content or '')!r}"
+                )
             result = result.model_copy(update={"parsed": parsed})
         return result
 

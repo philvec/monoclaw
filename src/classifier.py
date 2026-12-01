@@ -49,7 +49,7 @@ from openai import AsyncOpenAI
 from pydantic import BaseModel
 
 from channels import InboundMessage, WebSocketChannelManager
-from config import CRON_CHANNEL, ClassifierConfig, logger
+from config import CRON_CHANNEL, ClassifierConfig, log_clip, logger
 
 # Beside MASTER.md in the (gitignored) data volume; re-read per message for live edits.
 SYSTEM_PROMPT_PATH = Path("./data/memory/fast_classifier_system.md")
@@ -266,7 +266,7 @@ class FastClassifier:
             return await self._run_tool(msg, verdict, tool_task)
 
         # immediate, plain text answer
-        preview = verdict.output[:120] + ("…" if len(verdict.output) > 120 else "")
+        preview = log_clip(verdict.output)
         logger.info(f"⚡ classified IMMEDIATE/answer [{msg.channel}] → {preview!r}")
         if not verdict.output.strip():
             # An empty immediate answer delivers nothing but still records the turn as handled, so the

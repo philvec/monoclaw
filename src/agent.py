@@ -28,6 +28,7 @@ from config import (
     LLM_IMAGE_MIMES,
     OUTBOUND_IMAGES_MAX_TOTAL_BYTES,
     to_decodable_image,
+    log_clip,
     logger,
     MAX_STORED_MSG_CHARS,
     SYSERR,
@@ -792,9 +793,9 @@ class AgentLoop:
                 # answer is still outstanding, so the safety net below must stay armed.
                 interim = content
                 if interim and not _is_narration(interim):
-                    logger.warning(f"🚫 interim looks like a leaked Answer, not sent: {interim[:120]!r}")
+                    logger.warning(f"🚫 interim looks like a leaked Answer, not sent: {log_clip(interim)!r}")
                 elif interim and interim_on and msg.channel != CRON_CHANNEL:
-                    preview = interim[:120] + ("…" if len(interim) > 120 else "")
+                    preview = log_clip(interim)
                     # Every interim is a real Signal message. A flailing turn repeats the same line
                     # on each tool call, which spammed a group with four identical messages — send
                     # each distinct line at most once per turn.
@@ -812,7 +813,7 @@ class AgentLoop:
                         except Exception as exc:
                             logger.warning(f"interim delivery to {msg.channel!r} skipped: {exc}")
                 elif interim and msg.channel != CRON_CHANNEL:
-                    logger.info(f"interim not delivered, progress lines off this turn: {interim[:120]!r}")
+                    logger.info(f"interim not delivered, progress lines off this turn: {log_clip(interim)!r}")
 
                 if msg.channel != CRON_CHANNEL:
                     try:
@@ -827,9 +828,6 @@ class AgentLoop:
                     except Exception as exc:
                         logger.warning(f"typing signal to {msg.channel!r} failed: {exc}")
                 for tc in response.tool_calls:
-                    def _trunc(v: object, n: int = 30) -> str:
-                        s = json.dumps(v) if not isinstance(v, str) else v
-                        return s if len(s) <= n else s[:n] + "..."
                     # Signature over the model's OWN arguments, taken BEFORE injection: an injected
                     # source is not a choice it made, and it necessarily differs on every chained
                     # edit because each edit replaces the reel top with its own output. Counting it
@@ -841,8 +839,8 @@ class AgentLoop:
                         # model, so any value present is imitation of old history rather than a
                         # choice it gets to make.
                         tc.arguments = {**(tc.arguments or {}), "image_filename": _newest_image(reel, messages)}
-                    args_preview = "{" + ", ".join(f"{k}: {_trunc(v)}" for k, v in (tc.arguments or {}).items()) + "}"
-                    logger.info(f"🔧 tool call: {tc.name!r} args={args_preview}")
+                    args = json.dumps(tc.arguments or {}, ensure_ascii=False, default=str)
+                    logger.info(f"🔧 tool call: {tc.name!r} args={log_clip(args)}")
                     call_counts[sig] = call_counts.get(sig, 0) + 1
                     tool_counts[tc.name] = tool_counts.get(tc.name, 0) + 1
                     if call_counts[sig] > _REPEATED_CALL_LIMIT:
@@ -951,8 +949,7 @@ class AgentLoop:
                 struct_resp = response
                 initial_answer = Answer(justification="", message=response.content or "")
             if initial_answer is not None:
-                raw_preview = initial_answer.message[:200] + ("…" if len(initial_answer.message) > 200 else "")
-                logger.info(f"🗒️ agent answer (pre-review): msg={raw_preview!r}")
+                logger.info(f"🗒️ agent answer (pre-review): msg={log_clip(initial_answer.message)!r}")
 
             if initial_answer is None:
                 logger.warning(f"parse failure on {msg.channel!r} (iter={iterations}), retrying")
@@ -1012,7 +1009,7 @@ class AgentLoop:
 
             if review.is_correct:
                 review_accepted = True
-                just_preview = initial_answer.justification[:200] + ("…" if len(initial_answer.justification) > 200 else "")
+                just_preview = log_clip(initial_answer.justification)
                 verdict = f"review passed (attempt {review_rejections + 1})" if REVIEWER_ENABLED else "reviewer off"
                 logger.info(f"✅ {verdict} justification={just_preview!r}")
                 # An empty message is rejected before review, so an accepted answer always delivers.
@@ -1020,7 +1017,7 @@ class AgentLoop:
                 out, declined = self._refusal.tag(
                     initial_answer.message, assistant_msg, msg.channel  # type: ignore[arg-type]
                 )
-                preview = out[:120] + ("…" if len(out) > 120 else "")
+                preview = log_clip(out)
                 what = "🔀 rerouted reply" if rerouting else "📤 delivering"
                 logger.info(f"{what} to {msg.channel!r}: {preview!r}")
                 try:

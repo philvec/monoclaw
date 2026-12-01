@@ -15,6 +15,15 @@ logging.basicConfig(
 
 logger = logging.getLogger("monoclaw")
 
+# Messages and tool calls are logged whole; this only guards against a runaway (e.g. a pasted file).
+LOG_MAX_CHARS = 10_000
+
+
+def log_clip(text: str, limit: int = LOG_MAX_CHARS) -> str:
+    """text unchanged, or its first `limit` chars plus how long it really was."""
+    return text if len(text) <= limit else f"{text[:limit]}… [{len(text)} chars]"
+
+
 SYSERR = "SYSTEM ERROR:"
 CRON_CHANNEL = "cron"
 WS_HOST = "0.0.0.0"
