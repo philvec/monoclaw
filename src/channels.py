@@ -49,6 +49,8 @@ class WebSocketChannelManager:
         (an entry may also be an MP4 video: "mime": "video/mp4") and "interrupt": true (cancel the
         channel's running and queued turns first; so does STOP, in capitals, as the first word of
         "text", which is stripped; an interrupt with nothing left to say starts no turn)
+      - {"text": "...", "record": true}: the text goes into the channel's history as context (e.g. a Signal
+        reaction) and starts no turn; nothing is sent back
       - Server sends replies as two frames: {"chunk": "..."} then {"end": true}; a message can get
         several replies (progress lines end with {"end": true, "interim": true}, then the answer), and
         {"done": true} follows the last one. Each step's tool calls follow its progress line, if any, as
@@ -66,14 +68,18 @@ class WebSocketChannelManager:
         self._agent_busy: Callable[[], bool]
         self._on_connect: Callable[[str, dict[str, bool]], None]
         self._on_disconnect: Callable[[str, dict[str, bool]], None]
+        self._on_record: Callable[[str, str], Coroutine[Any, Any, None]]
+        self._records: set[asyncio.Task] = set()  # "record" frames waiting for the turn lock
         self._in_flight = 0
 
     # Lifecycle
 
     async def start(self, on_message: Callable[[InboundMessage], Coroutine[Any, Any, None]],
                     agent_busy: Callable[[], bool], on_connect: Callable[[str, dict[str, bool]], None],
-                    on_disconnect: Callable[[str, dict[str, bool]], None]) -> None:
+                    on_disconnect: Callable[[str, dict[str, bool]], None],
+                    on_record: Callable[[str, str], Coroutine[Any, Any, None]]) -> None:
         self._on_message = on_message
+        self._on_record = on_record
         self._agent_busy = agent_busy
         self._on_connect, self._on_disconnect = on_connect, on_disconnect
         logger.info(f"websocket server listening on {WS_HOST}:{WS_PORT}")
@@ -191,6 +197,12 @@ class WebSocketChannelManager:
                     await ws.send(json.dumps({"error": f"invalid JSON: {exc}"}))
                     continue
                 text: str = data.get("text", "")
+                if data.get("record") is True:
+                    if text.strip():
+                        logger.info(f"📝 record on {name!r}: {log_clip(text)!r}")
+                        self._records.add(task := asyncio.create_task(self._on_record(name, text.strip())))
+                        task.add_done_callback(self._records.discard)
+                    continue
                 interrupt = data.get("interrupt") is True
                 if stop := _STOP_WORD.match(text):
                     interrupt, text = True, text[stop.end():]

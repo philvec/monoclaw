@@ -572,6 +572,13 @@ class AgentLoop:
             self._append_to_checkpoint(msg.channel, user_msg)
             self._append_to_checkpoint(msg.channel, assistant_msg)
 
+    async def record_note(self, channel: str, text: str) -> None:
+        """Context that asks for no answer (a Signal reaction): a user message in the channel's history, no turn."""
+        async with self._lock:
+            note = ChatCompletionUserMessageParam(role="user", content=text)
+            self._history(channel).append(note)
+            self._append_to_checkpoint(channel, note)
+
     async def handle_cron(self, job: CronJob) -> None:
         synthetic = InboundMessage(channel=CRON_CHANNEL, text=job.message, timestamp=0)
         self._foreground_count += 1

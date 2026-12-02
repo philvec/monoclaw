@@ -152,7 +152,7 @@ async def main() -> None:
 
     logger.info("monoclaw starting")
     await channel_manager.start(on_message, agent_busy=lambda: agent.busy, on_connect=agent.channel_connected,
-                                on_disconnect=agent.channel_disconnected)
+                                on_disconnect=agent.channel_disconnected, on_record=agent.record_note)
 
 
 async def _cleanup(cron: CronService, mcp: MCPClient) -> None:
