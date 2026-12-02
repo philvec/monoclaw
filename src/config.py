@@ -157,7 +157,7 @@ class LLMConfig(BaseModel):
     claude_model: str = "claude-opus-5-5"
     claude_effort: str = "medium"
     claude_token_file: str = "/run/secrets/claude_oauth_token"  # a `claude setup-token`, re-read every call
-    claude_n_ctx: int = 200000
+    claude_n_ctx: int = 1000000  # the window `claude -p` reports for claude-opus-5-5 (modelUsage.contextWindow)
     claude_timeout_s: float = 600.0
     base_url: str = "http://localhost:8080/v1"
     embeddings_url: str = ""  # separate embedding server; falls back to base_url if empty
